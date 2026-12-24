@@ -28,6 +28,8 @@ namespace KartFamilia
 
         public TrackSpline(int samplesPerSegment = 48)
         {
+            // Minimo 1: zero/negativo gerava array vazio e divisao por zero.
+            if (samplesPerSegment < 1) samplesPerSegment = 1;
             int n = Control.Length;
             int total = n * samplesPerSegment;
             Points = new Vector3[total];
@@ -74,6 +76,9 @@ namespace KartFamilia
         /// <summary>Posicao a uma distancia ao longo da pista, com deslocamento lateral.</summary>
         public Vector3 PointAtDistance(float distance, float lateral)
         {
+            // NaN/infinito nao pode envenenar a busca binaria nem a posicao.
+            if (float.IsNaN(distance) || float.IsInfinity(distance)) distance = 0f;
+            if (float.IsNaN(lateral) || float.IsInfinity(lateral)) lateral = 0f;
             float d = Mathf.Repeat(distance, Length);
             int lo = 0, hi = Count - 1;
             while (lo < hi)
@@ -93,6 +98,7 @@ namespace KartFamilia
         // comprimento de arco, entao fracao de Count nao serve).
         int IndexAtDistance(float distance)
         {
+            if (float.IsNaN(distance) || float.IsInfinity(distance)) distance = 0f;
             float d = Mathf.Repeat(distance, Length);
             int lo = 0, hi = Count - 1;
             while (lo < hi)
@@ -154,6 +160,13 @@ namespace KartFamilia
             Vector3 toPos = pos - Points[best];
             lateral = Vector3.Dot(toPos, RightAt(best));
             distanceAlong = Cumulative[best] + Vector3.Dot(toPos, Tangents[best]);
+            // Posicao NaN: devolve a ancora conhecida em vez de propagar
+            // NaN para o progresso do kart (que nunca mais se recuperaria).
+            if (float.IsNaN(lateral) || float.IsNaN(distanceAlong))
+            {
+                lateral = 0f;
+                distanceAlong = Cumulative[best];
+            }
             return best;
         }
     }

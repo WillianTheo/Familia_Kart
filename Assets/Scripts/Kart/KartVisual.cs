@@ -22,6 +22,8 @@ namespace KartFamilia
         float _pitch;
         float _lastSpeed;
         float _phase;
+        float _clock; // relogio acumulado do dt: pausa congela a animacao
+        Camera _cam;  // Camera.main cacheada (busca por tag nao e gratis)
         // Easter eggs da familia (so visual; dados vem do KartController pai)
         KartController _kart;
         Transform _pilotRoot;
@@ -208,8 +210,10 @@ namespace KartFamilia
                 if (i < 2) FrontWheelPivots[i] = pivot.transform;
             }
 
-            InvincibleRing = Visuals.Cylinder("MaoDoAmor", transform, new Vector3(0f, 0.75f, 0f),
-                new Vector3(2.6f, 0.08f, 2.6f), new Color(1f, 0.55f, 0.75f));
+            // Achatado no chao, como um anel de luz sob o kart: o disco
+            // antigo a 0,75 m cortava o piloto no meio e escondia o kart.
+            InvincibleRing = Visuals.Cylinder("MaoDoAmor", transform, new Vector3(0f, 0.06f, 0f),
+                new Vector3(2.6f, 0.025f, 2.6f), new Color(1f, 0.55f, 0.75f));
             InvincibleRing.GetComponent<MeshRenderer>().sharedMaterial =
                 Visuals.Emissive(new Color(1f, 0.45f, 0.70f), 1.6f);
             Visuals.NoShadow(InvincibleRing, true);
@@ -419,6 +423,8 @@ namespace KartFamilia
 
         public void Animate(float speed, float steer, float dt)
         {
+            if (float.IsNaN(dt) || dt < 0f) dt = 0f;
+            _clock += dt;
             float spin = speed * dt * 140f;
             if (Wheels != null)
                 foreach (var w in Wheels) w.Rotate(0f, spin, 0f, Space.Self);
@@ -440,7 +446,7 @@ namespace KartFamilia
             _lean = Mathf.Lerp(_lean, targetLean, blend);
             _pitch = Mathf.Lerp(_pitch, targetPitch, blend);
             transform.localRotation = Quaternion.Euler(_pitch, 0f, _lean);
-            float bob = Mathf.Sin(Time.time * (7f + speedFactor * 9f) + _phase)
+            float bob = Mathf.Sin(_clock * (7f + speedFactor * 9f) + _phase)
                 * 0.016f * speedFactor;
             transform.localPosition = new Vector3(0f, bob, 0f);
 
@@ -450,7 +456,7 @@ namespace KartFamilia
                 {
                     float t = i / 4f;
                     Vector3 p = _tailBase[i];
-                    p.x += Mathf.Sin(Time.time * (4.5f + speedFactor * 4f) + _phase + i * 0.7f)
+                    p.x += Mathf.Sin(_clock * (4.5f + speedFactor * 4f) + _phase + i * 0.7f)
                         * 0.055f * t;
                     _tail[i].localPosition = p;
                 }
@@ -539,8 +545,10 @@ namespace KartFamilia
             if (_def.Name == "Tom") ShowPhrase("bibiiii", 1.5f);
             if (_def.Name == "Luna")
             {
-                ShowPhrase("miu miiiiiiiiiu", 1.5f);
-                if (NearPlayer()) GameAudio.PlayMeow();
+                // Miado so junto com o balao: no cooldown da fala anterior
+                // nao sai som solto sem a frase correspondente.
+                if (ShowPhrase("miu miiiiiiiiiu", 1.5f) && NearPlayer())
+                    GameAudio.PlayMeow();
             }
         }
 
@@ -549,9 +557,12 @@ namespace KartFamilia
         // nao e fala e nenhuma frase foi definida para ela). O miado de
         // tunel "meeeeeeeeee" e da futura Rota do Sol: sem tunel nesta
         // pista, sem logica de tunel aqui.
-        void NotifyOvertaken()
+        void NotifyOvertaken(float speed)
         {
             if (_def == null) return;
+            // Mesma trava do NotifyOvertake: troca de posicao parado (grid,
+            // menu, pos-chegada) nao dispara frase/rosnado.
+            if (!(speed > 2f)) return;
             switch (_def.Name)
             {
                 case "José": ShowPhrase("não não, sim sim", 1.6f); break;
@@ -641,7 +652,11 @@ namespace KartFamilia
             Visuals.NoShadow(tail, true);
             var textGo = new GameObject("TextoBalao");
             textGo.transform.SetParent(_bubble.transform, false);
-            textGo.transform.localPosition = new Vector3(0f, 0f, 0.12f);
+            // O billboard copia a rotacao da camera, entao o +Z local do
+            // balao aponta PARA LONGE da camera (para dentro da tela): o
+            // texto vai em z negativo para ficar na frente do corpo do
+            // balao, nao escondido atras dele.
+            textGo.transform.localPosition = new Vector3(0f, 0f, -0.12f);
             var text = textGo.AddComponent<TextMesh>();
             text.text = "";
             text.fontSize = 64;
@@ -657,21 +672,18 @@ namespace KartFamilia
                     UnityEngine.Rendering.ShadowCastingMode.Off;
                 textRenderer.receiveShadows = false;
             }
-            // TextMesh criado por script pode nascer sem fonte/material
-            // validos no aparelho (balao invisivel ou quadradinhos).
-            // Atribui a fonte embutida do Unity e o material dela (o
-            // atlas dos glifos mora no material); se o recurso nao
-            // existir com esse nome, fica o comportamento atual.
-            // "LegacyRuntime.ttf" e o nome no Unity 6; "Arial.ttf" era
-            // o nome antigo, tentado so se o novo nao vier.
-            var builtinFont = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf")
-                ?? Resources.GetBuiltinResource<Font>("Arial.ttf");
-            if (builtinFont != null)
-            {
-                text.font = builtinFont;
-                if (builtinFont.material != null && textRenderer != null)
-                    textRenderer.sharedMaterial = builtinFont.material;
-            }
+            // Fonte embutida com teste de profundidade: sem ela o balao
+            // sai invisivel/quadradinhos no aparelho; com o material
+            // original (ZTest Always) a frase vazava atraves do cenario.
+            Visuals.ApplyBuiltinFontDepthTested(text);
+            // Pre-aquece o atlas com todo o repertorio das frases (inclui
+            // a com til/agudo de "nao", "da tapinha"...): glifo novo no
+            // meio da corrida recria o atlas e pode piscar o texto.
+            if (text.font != null)
+                text.font.RequestCharactersInTexture(
+                    "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ"
+                    + "0123456789áàâãéêíóôõúüçÁÀÂÃÉÊÍÓÔÕÚÜÇ!?,.'- ",
+                    64, FontStyle.Bold);
             _bubbleText = text;
             _bubble.SetActive(false);
         }
@@ -817,7 +829,7 @@ namespace KartFamilia
                     && speed > 2f)
                     NotifyOvertake();
                 else if (_lastPosition != 0 && _kart.Position > _lastPosition)
-                    NotifyOvertaken();
+                    NotifyOvertaken(speed);
                 _lastPosition = _kart.Position;
             }
 
@@ -878,10 +890,10 @@ namespace KartFamilia
             // Luna balanca o pezinho para fora do kart
             if (_lunaFoot != null)
             {
-                float wiggle = Mathf.Sin(Time.time * 6f + _phase);
+                float wiggle = Mathf.Sin(_clock * 6f + _phase);
                 _lunaFoot.localRotation = Quaternion.Euler(0f, 0f, wiggle * 13f);
                 _lunaFoot.localPosition = new Vector3(0.68f,
-                    0.62f + Mathf.Sin(Time.time * 6f + _phase + 1f) * 0.05f, 0.05f);
+                    0.62f + Mathf.Sin(_clock * 6f + _phase + 1f) * 0.05f, 0.05f);
             }
 
             // Balao de fala (bibiiii, miu, frases e apelidos), virado
@@ -901,8 +913,9 @@ namespace KartFamilia
                     float s = 0.55f + 0.45f * EaseOutBack(
                         Mathf.Clamp01(elapsed / 0.28f));
                     _bubble.transform.localScale = Vector3.one * s * (0.9f + 0.1f * k);
-                    if (Camera.main != null)
-                        _bubble.transform.rotation = Camera.main.transform.rotation;
+                    if (_cam == null) _cam = Camera.main;
+                    if (_cam != null)
+                        _bubble.transform.rotation = _cam.transform.rotation;
                 }
             }
 

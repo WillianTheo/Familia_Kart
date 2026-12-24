@@ -18,6 +18,7 @@ namespace KartFamilia
         static readonly Dictionary<string, Mesh> ConeCache = new Dictionary<string, Mesh>();
         static Mesh _sphereMesh;
         static Shader _shader;
+        static Material _fontDepthTested; // clone cacheado p/ baloes de fala
 
         /// <summary>
         /// Shader base de todos os materiais. CUIDADO (bug da tela preta no
@@ -45,6 +46,10 @@ namespace KartFamilia
                 }
                 if (_shader == null) _shader = Shader.Find("Sprites/Default");
                 if (_shader == null) _shader = Shader.Find("Hidden/Internal-Colored");
+                // Piso absoluto: o shader de erro interno sempre existe no
+                // player. new Material(null) lanca excecao; material rosa
+                // feio e melhor que boot quebrado.
+                if (_shader == null) _shader = Shader.Find("Hidden/InternalErrorShader");
                 return _shader;
             }
         }
@@ -73,11 +78,50 @@ namespace KartFamilia
                 renderer.sharedMaterial = builtinFont.material;
         }
 
+        /// <summary>
+        /// Igual ao ApplyBuiltinFont, mas com teste de profundidade
+        /// (ZTest LEqual) num clone cacheado do material da fonte. O
+        /// material original usa ZTest Always (texto "x-ray": aparece
+        /// atraves de parede/kart); para o balao de fala isso vazava a
+        /// frase por tras do cenario. O clone e um so para todos os
+        /// baloes (sem vazar material por kart) e a textura do atlas e
+        /// refrescada a cada chamada, pois a fonte dinamica pode
+        /// recriar o atlas quando entram glifos novos.
+        /// </summary>
+        public static void ApplyBuiltinFontDepthTested(TextMesh tm)
+        {
+            if (tm == null) return;
+            var builtinFont = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf")
+                ?? Resources.GetBuiltinResource<Font>("Arial.ttf");
+            if (builtinFont == null || builtinFont.material == null)
+            {
+                ApplyBuiltinFont(tm);
+                return;
+            }
+            tm.font = builtinFont;
+            if (_fontDepthTested == null)
+            {
+                _fontDepthTested = new Material(builtinFont.material);
+                _fontDepthTested.name = "FonteBalaoDepthTest";
+                // GUI/Text Shader le o ZTest de unity_GUIZTestMode; outros
+                // shaders de texto expoem _ZTest. Setar os dois e inofensivo
+                // onde a propriedade nao existe.
+                _fontDepthTested.SetInt("unity_GUIZTestMode",
+                    (int)UnityEngine.Rendering.CompareFunction.LessEqual);
+                _fontDepthTested.SetInt("_ZTest",
+                    (int)UnityEngine.Rendering.CompareFunction.LessEqual);
+            }
+            _fontDepthTested.mainTexture = builtinFont.material.mainTexture;
+            var renderer = tm.GetComponent<MeshRenderer>();
+            if (renderer != null) renderer.sharedMaterial = _fontDepthTested;
+        }
+
         /// <summary>Material padrao do diorama: fosco macio, leve brilho de vinil.</summary>
         public static Material Mat(Color color)
         {
             Material m;
-            if (Cache.TryGetValue(color, out m)) return m;
+            // m == null tambem pega fake-null (material destruido): recria.
+            if (Cache.TryGetValue(color, out m) && m != null) return m;
             m = new Material(Std);
             m.color = color;
             m.SetFloat("_Metallic", 0f);
@@ -92,7 +136,8 @@ namespace KartFamilia
         public static Material Glossy(Color color)
         {
             Material m;
-            if (GlossyCache.TryGetValue(color, out m)) return m;
+            // m == null tambem pega fake-null (material destruido): recria.
+            if (GlossyCache.TryGetValue(color, out m) && m != null) return m;
             m = new Material(Std);
             m.color = color;
             m.SetFloat("_Metallic", 0.05f);
@@ -107,7 +152,8 @@ namespace KartFamilia
         {
             string key = color.r + "|" + color.g + "|" + color.b + "|" + intensity;
             Material m;
-            if (EmissiveCache.TryGetValue(key, out m)) return m;
+            // m == null tambem pega fake-null (material destruido): recria.
+            if (EmissiveCache.TryGetValue(key, out m) && m != null) return m;
             m = new Material(Std);
             m.color = color;
             m.SetFloat("_Glossiness", 0.4f);
@@ -125,7 +171,8 @@ namespace KartFamilia
         public static Material Transparent(Color color)
         {
             Material m;
-            if (TransparentCache.TryGetValue(color, out m)) return m;
+            // m == null tambem pega fake-null (material destruido): recria.
+            if (TransparentCache.TryGetValue(color, out m) && m != null) return m;
             m = MakeTransparent(color);
             TransparentCache[color] = m;
             return m;
@@ -414,7 +461,7 @@ namespace KartFamilia
             height = Mathf.Max(0.2f, Mathf.Round(height * 5f) / 5f);
             string coneKey = segments + "|" + radius + "|" + height;
             Mesh cached;
-            if (ConeCache.TryGetValue(coneKey, out cached))
+            if (ConeCache.TryGetValue(coneKey, out cached) && cached != null)
             {
                 go.AddComponent<MeshFilter>().sharedMesh = cached;
                 var cachedRenderer = go.AddComponent<MeshRenderer>();

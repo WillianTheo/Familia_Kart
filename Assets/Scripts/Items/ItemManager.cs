@@ -56,8 +56,13 @@ namespace KartFamilia
 
         public void Init(TrackSpline track, List<KartController> karts, Transform root)
         {
+            // Idempotente: chamar de novo (nova corrida sem recriar o
+            // manager) nao pode duplicar caixinhas nem deixar poca/
+            // projetil da corrida anterior voando.
+            DestroySpawned();
             _karts = karts;
             _root = root;
+            if (track == null) return;
             float[] fractions = { 0.10f, 0.28f, 0.46f, 0.64f, 0.82f, 0.95f };
             foreach (float f in fractions)
             {
@@ -84,19 +89,48 @@ namespace KartFamilia
             }
         }
 
+        // Destroi tudo que este manager criou e esvazia as listas
+        // (fake-null incluso: Go ja destruido por fora so sai da lista).
+        void DestroySpawned()
+        {
+            foreach (var b in _boxes) if (b != null && b.Go != null) Destroy(b.Go);
+            foreach (var p in _puddles) if (p != null && p.Go != null) Destroy(p.Go);
+            foreach (var p in _projectiles) if (p != null && p.Go != null) Destroy(p.Go);
+            _boxes.Clear();
+            _puddles.Clear();
+            _projectiles.Clear();
+        }
+
+        void OnDestroy()
+        {
+            // Caixinhas/pocas/projeteis sao filhos do root, nao daqui:
+            // sem isto, destruir o manager deixava tudo orfao na cena.
+            DestroySpawned();
+        }
+
         public void Reset()
         {
-            foreach (var b in _boxes)
+            for (int i = _boxes.Count - 1; i >= 0; i--)
             {
+                var b = _boxes[i];
+                if (b == null || b.Go == null) { _boxes.RemoveAt(i); continue; }
                 b.Respawn = 0f;
                 b.Go.SetActive(true);
                 Vector3 p = b.Go.transform.position;
                 b.Go.transform.position = new Vector3(p.x, b.BaseY, p.z);
             }
-            foreach (var p in _puddles) Destroy(p.Go);
-            foreach (var p in _projectiles) Destroy(p.Go);
+            foreach (var p in _puddles) if (p != null && p.Go != null) Destroy(p.Go);
+            foreach (var p in _projectiles) if (p != null && p.Go != null) Destroy(p.Go);
             _puddles.Clear();
             _projectiles.Clear();
+            // Ninguem comeca a corrida com item/roleta da anterior.
+            if (_karts != null)
+                foreach (var kart in _karts)
+                    if (kart != null)
+                    {
+                        kart.HeldItem = ItemKind.None;
+                        kart.ItemRoulette = 0f;
+                    }
         }
 
         ItemKind RollItem(int position)
@@ -118,8 +152,15 @@ namespace KartFamilia
 
         public void Tick(float dt, bool racing)
         {
-            foreach (var b in _boxes)
+            // dt saneado: engasgo/background nao teleporta projetil nem
+            // expira poca de uma vez; NaN/negativo vira frame parado.
+            if (float.IsNaN(dt) || dt < 0f) dt = 0f;
+            else if (dt > 0.05f) dt = 0.05f;
+            if (_karts == null) return;
+            for (int bi = _boxes.Count - 1; bi >= 0; bi--)
             {
+                var b = _boxes[bi];
+                if (b == null || b.Go == null) { _boxes.RemoveAt(bi); continue; }
                 if (b.Respawn > 0f)
                 {
                     b.Respawn -= dt;
@@ -141,7 +182,10 @@ namespace KartFamilia
                 float bestDist = 1.7f;
                 foreach (var kart in _karts)
                 {
-                    if (kart.Finished || kart.HeldItem != ItemKind.None || kart.ItemRoulette > 0f) continue;
+                    if (kart == null || kart.Finished || kart.HeldItem != ItemKind.None || kart.ItemRoulette > 0f) continue;
+                    // Altura conta: passar por baixo/por cima da caixinha
+                    // (outro nivel da pista) nao pega item.
+                    if (Mathf.Abs(kart.transform.position.y - b.Go.transform.position.y) >= 2.5f) continue;
                     Vector3 d = kart.transform.position - b.Go.transform.position;
                     d.y = 0f;
                     if (d.magnitude < bestDist) { bestDist = d.magnitude; best = kart; }
@@ -160,12 +204,15 @@ namespace KartFamilia
             for (int i = _puddles.Count - 1; i >= 0; i--)
             {
                 var p = _puddles[i];
+                if (p == null || p.Go == null) { _puddles.RemoveAt(i); continue; }
                 p.Life -= dt;
                 if (p.Life <= 0f) { Destroy(p.Go); _puddles.RemoveAt(i); continue; }
                 if (!racing) continue; // fora da corrida so expira, nao gira ninguem
                 foreach (var kart in _karts)
                 {
-                    if (kart == p.Owner || kart.Finished) continue;
+                    if (kart == null || kart == p.Owner || kart.Finished) continue;
+                    if (Mathf.Abs(kart.transform.position.y - p.Go.transform.position.y) >= 2.5f)
+                    { p.Slipped.Remove(kart); continue; }
                     Vector3 d = kart.transform.position - p.Go.transform.position;
                     d.y = 0f;
                     if (d.magnitude >= 1.6f) { p.Slipped.Remove(kart); continue; }
@@ -181,6 +228,7 @@ namespace KartFamilia
             for (int i = _projectiles.Count - 1; i >= 0; i--)
             {
                 var pr = _projectiles[i];
+                if (pr == null || pr.Go == null) { _projectiles.RemoveAt(i); continue; }
                 pr.Life -= dt;
                 bool dead = pr.Life <= 0f;
                 if (pr.Target != null && !pr.Target.Finished)
@@ -201,15 +249,19 @@ namespace KartFamilia
             }
         }
 
-        KartController RivalAhead(KartController kart)
+        // Rival mais proximo a frente; maxGap limita o alcance em metros
+        // de progresso (cochilo/sache nao acertam quem esta a meia pista).
+        KartController RivalAhead(KartController kart, float maxGap = float.MaxValue)
         {
+            if (kart == null || _karts == null) return null;
             KartController best = null;
             float bestGap = float.MaxValue;
             foreach (var other in _karts)
             {
-                if (other == kart || other.Finished) continue;
+                if (other == null || other == kart || other.Finished) continue;
                 float gap = other.TotalProgress - kart.TotalProgress;
-                if (gap > 0f && gap < bestGap) { bestGap = gap; best = other; }
+                if (float.IsNaN(gap)) continue;
+                if (gap > 0f && gap <= maxGap && gap < bestGap) { bestGap = gap; best = other; }
             }
             return best;
         }
@@ -218,20 +270,23 @@ namespace KartFamilia
         {
             // Girando/dormindo nao usa (guardava o item em vez de desperdicar
             // turbo/cochilo); kart que ja terminou tambem nao interfere.
-            if (kart.HeldItem == ItemKind.None || kart.ItemRoulette > 0f
+            if (kart == null || kart.HeldItem == ItemKind.None || kart.ItemRoulette > 0f
                 || kart.Finished || kart.IsSpinning || kart.IsSleeping) return;
             ItemKind kind = kart.HeldItem;
-            kart.HeldItem = ItemKind.None;
-            // Cochilo/sache liderando sao guardados (sem alvo): sem som de uso.
-            if ((kind != ItemKind.Cochilo && kind != ItemKind.Sache) || RivalAhead(kart) != null)
-                GameAudio.PlayItemUse(kind, kart.IsPlayer);
+            // O item so e consumido quando o efeito acontece de verdade:
+            // cochilo/miado sem ninguem afetado (alvo longe, todos
+            // invenciveis) e sache sem alvo ficam guardados, sem som.
             switch (kind)
             {
                 case ItemKind.AguinhaAzul:
+                    kart.HeldItem = ItemKind.None;
+                    GameAudio.PlayItemUse(kind, kart.IsPlayer);
                     kart.ApplyBoost(2.4f);
                     break;
                 case ItemKind.AguinhaPlanta:
                 {
+                    kart.HeldItem = ItemKind.None;
+                    GameAudio.PlayItemUse(kind, kart.IsPlayer);
                     Vector3 p = kart.transform.position - kart.Forward * 2.4f;
                     var go = Visuals.Cylinder("PocaPlanta", _root, p + Vector3.up * 0.06f,
                         new Vector3(3.0f, 0.08f, 3.0f), new Color(0.35f, 0.80f, 0.45f));
@@ -240,39 +295,71 @@ namespace KartFamilia
                 }
                 case ItemKind.Sache:
                 {
-                    var target = RivalAhead(kart);
-                    // Liderando, o sache nao tem alvo e voaria reto sem acertar
-                    // ninguem: guarda, igual ao cochilo.
-                    if (target == null) { kart.HeldItem = ItemKind.Sache; break; }
+                    // Alcance de 70 m de progresso: liderando ou com o
+                    // rival longe demais, guarda (o sache nao voaria a
+                    // pista inteira atras de ninguem).
+                    var target = RivalAhead(kart, 70f);
+                    if (target == null) break;
                     var go = new GameObject("SacheVoador");
                     go.transform.SetParent(_root, false);
                     go.transform.position = kart.transform.position + kart.Forward * 2f + Vector3.up * 0.9f;
-                    Visuals.Box("Sache", go.transform, Vector3.zero, new Vector3(0.85f, 1.05f, 0.28f),
-                        new Color(0.98f, 0.62f, 0.20f));
-                    Visuals.Box("SacheFita", go.transform, new Vector3(0f, 0.45f, 0f),
-                        new Vector3(0.9f, 0.22f, 0.32f), new Color(0.95f, 0.30f, 0.45f));
-                    _projectiles.Add(new Projectile
+                    // Registra ANTES de montar o visual: se a montagem
+                    // falhar, o catch destroi o objeto e devolve o item
+                    // em vez de deixar um sache orfao e invisivel voando.
+                    var projectile = new Projectile
                     {
                         Go = go, Owner = kart, Target = target,
                         Velocity = kart.Forward * 30f + Vector3.up * 2f, Life = 7f
-                    });
+                    };
+                    _projectiles.Add(projectile);
+                    try
+                    {
+                        Visuals.Box("Sache", go.transform, Vector3.zero, new Vector3(0.85f, 1.05f, 0.28f),
+                            new Color(0.98f, 0.62f, 0.20f));
+                        Visuals.Box("SacheFita", go.transform, new Vector3(0f, 0.45f, 0f),
+                            new Vector3(0.9f, 0.22f, 0.32f), new Color(0.95f, 0.30f, 0.45f));
+                    }
+                    catch (System.Exception e)
+                    {
+                        Debug.LogWarning("[ItemManager] sache nao montou: " + e.Message);
+                        _projectiles.Remove(projectile);
+                        Destroy(go);
+                        break; // item continua guardado
+                    }
+                    kart.HeldItem = ItemKind.None;
+                    GameAudio.PlayItemUse(kind, kart.IsPlayer);
                     break;
                 }
                 case ItemKind.MaoDoAmor:
+                    kart.HeldItem = ItemKind.None;
+                    GameAudio.PlayItemUse(kind, kart.IsPlayer);
                     kart.ApplyInvincible(7f);
                     kart.ApplyBoost(0.8f);
                     break;
                 case ItemKind.Miado:
-                    foreach (var other in _karts)
-                        if (other != kart && !other.Finished)
-                        { if (other.ApplyShrink(6f) && other.IsPlayer) GameAudio.PlayShrink(true); }
+                {
+                    bool affected = false;
+                    if (_karts != null)
+                        foreach (var other in _karts)
+                            if (other != null && other != kart && !other.Finished
+                                && other.ApplyShrink(6f))
+                            {
+                                affected = true;
+                                if (other.IsPlayer) GameAudio.PlayShrink(true);
+                            }
+                    if (!affected) break; // ninguem encolheu: guarda o miado
+                    kart.HeldItem = ItemKind.None;
+                    GameAudio.PlayItemUse(kind, kart.IsPlayer);
                     break;
+                }
                 case ItemKind.Cochilo:
                 {
-                    var target = RivalAhead(kart);
-                    if (target != null)
-                    { if (target.ApplySleep(2.2f)) GameAudio.PlayCochiloHit(target.IsPlayer); }
-                    else kart.HeldItem = ItemKind.Cochilo; // liderando: guarda
+                    var target = RivalAhead(kart, 70f);
+                    // Sem alvo no alcance ou alvo imune: guarda o cochilo.
+                    if (target == null || !target.ApplySleep(2.2f)) break;
+                    kart.HeldItem = ItemKind.None;
+                    GameAudio.PlayItemUse(kind, kart.IsPlayer);
+                    GameAudio.PlayCochiloHit(target.IsPlayer);
                     break;
                 }
             }

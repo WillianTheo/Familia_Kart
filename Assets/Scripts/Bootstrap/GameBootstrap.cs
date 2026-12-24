@@ -13,6 +13,9 @@ namespace KartFamilia
         // Sem recarregar o dominio (Enter Play Mode Options no editor), o
         // estatico sobreviveria entre sessoes e o jogo nao montaria na
         // segunda vez. Zera antes de qualquer cena carregar.
+        // Nota: os caches estaticos (materiais/malhas do Visuals, instancia
+        // do GameAudio) NAO sao zerados aqui de proposito; eles sobrevivem
+        // a sessao e as checagens de fake-null recriam o que tiver morrido.
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
         static void ResetStarted() { _started = false; }
 
@@ -37,55 +40,86 @@ namespace KartFamilia
                 Destroy(gameObject);
                 return;
             }
+            // _started so vira true depois que camera/sol/listener nascem:
+            // se essa etapa falhar, outro Bootstrap (cena x AutoStart)
+            // ainda pode tentar montar o jogo em vez de desistir.
+
+            ChaseCamera chase = null;
+            GameObject fallbackSun = null;
+            Light fallbackLight = null;
+            try
+            {
+                // ORDEM A PROVA DE TELA PRETA (bug do Android, build #2):
+                // camera e luz nascem PRIMEIRO, com cor de ceu. Se qualquer
+                // etapa seguinte falhar, o jogador ve ceu + aviso na tela,
+                // nunca um preto sem explicacao. Cada etapa vai isolada em
+                // try/catch: uma falha nao derruba as outras.
+                var camGo = new GameObject("CameraPrincipal");
+                var cam = camGo.AddComponent<Camera>();
+                cam.clearFlags = CameraClearFlags.SolidColor;
+                // Ceu pastel de diorama, um tom mais fundo que a neblina para
+                // as nuvens brancas e montanhas se destacarem, mas perto o
+                // bastante para o horizonte nao mostrar costura
+                cam.backgroundColor = new Color(0.56f, 0.78f, 0.96f);
+                // FOV mais fechado: sensacao de maquete fotografada de perto
+                cam.fieldOfView = 55f;
+                cam.allowHDR = false; // built-in: HDR so custaria banda no celular
+                cam.allowMSAA = true;
+                cam.nearClipPlane = 0.3f;
+                cam.farClipPlane = 700f;
+                cam.cullingMask = ~0;
+                cam.enabled = true;
+                camGo.tag = "MainCamera";
+                camGo.transform.position = new Vector3(0f, 26f, -34f);
+                camGo.transform.LookAt(Vector3.zero);
+                chase = camGo.AddComponent<ChaseCamera>();
+
+                // Sol de reserva: o TrackBuilder cria o sol "oficial"; se ele
+                // falhar no meio, esta luz garante cena iluminada mesmo assim.
+                // (Se os dois existirem, o reserva se apaga no fim do Awake.)
+                fallbackSun = new GameObject("SolReserva");
+                fallbackLight = fallbackSun.AddComponent<Light>();
+                fallbackLight.type = LightType.Directional;
+                fallbackLight.intensity = 1.25f;
+                fallbackLight.color = new Color(1f, 0.96f, 0.88f);
+                fallbackSun.transform.rotation = Quaternion.Euler(47f, -32f, 0f);
+
+                var audio = new GameObject("AudioListener");
+                audio.AddComponent<AudioListener>();
+
+            }
+            catch (System.Exception e)
+            {
+                // Sem camera nao ha jogo: registra, libera a trava para
+                // outra instancia tentar e nao segue para as etapas.
+                Debug.LogException(e);
+                _bootErrors += "[camera] " + e.GetType().Name
+                    + ": " + e.Message + "\n";
+                _started = false;
+                return;
+            }
             _started = true;
-
-            // ORDEM A PROVA DE TELA PRETA (bug do Android, build #2):
-            // camera e luz nascem PRIMEIRO, com cor de ceu. Se qualquer
-            // etapa seguinte falhar, o jogador ve ceu + aviso na tela,
-            // nunca um preto sem explicacao. Cada etapa vai isolada em
-            // try/catch: uma falha nao derruba as outras.
-            var camGo = new GameObject("CameraPrincipal");
-            var cam = camGo.AddComponent<Camera>();
-            cam.clearFlags = CameraClearFlags.SolidColor;
-            // Ceu pastel de diorama, um tom mais fundo que a neblina para
-            // as nuvens brancas e montanhas se destacarem, mas perto o
-            // bastante para o horizonte nao mostrar costura
-            cam.backgroundColor = new Color(0.56f, 0.78f, 0.96f);
-            // FOV mais fechado: sensacao de maquete fotografada de perto
-            cam.fieldOfView = 55f;
-            cam.allowHDR = false; // built-in: HDR so custaria banda no celular
-            cam.allowMSAA = true;
-            cam.nearClipPlane = 0.3f;
-            cam.farClipPlane = 700f;
-            cam.cullingMask = ~0;
-            cam.enabled = true;
-            camGo.tag = "MainCamera";
-            camGo.transform.position = new Vector3(0f, 26f, -34f);
-            camGo.transform.LookAt(Vector3.zero);
-            var chase = camGo.AddComponent<ChaseCamera>();
-
-            // Sol de reserva: o TrackBuilder cria o sol "oficial"; se ele
-            // falhar no meio, esta luz garante cena iluminada mesmo assim.
-            // (Se os dois existirem, o reserva se apaga no fim do Awake.)
-            var fallbackSun = new GameObject("SolReserva");
-            var fallbackLight = fallbackSun.AddComponent<Light>();
-            fallbackLight.type = LightType.Directional;
-            fallbackLight.intensity = 1.25f;
-            fallbackLight.color = new Color(1f, 0.96f, 0.88f);
-            fallbackSun.transform.rotation = Quaternion.Euler(47f, -32f, 0f);
-
-            var audio = new GameObject("AudioListener");
-            audio.AddComponent<AudioListener>();
 
             TryStage("qualidade", ApplyAdaptiveQuality);
 
             var track = new TrackSpline();
-            bool trackOk = TryStage("pista", () =>
+            TryStage("pista", () =>
             {
                 var world = new GameObject("Mundo");
                 TrackBuilder.Build(track, world.transform);
             });
-            if (trackOk) Destroy(fallbackSun);
+            // O sol reserva so fica se for a UNICA luz direcional: se o
+            // TrackBuilder criou o sol oficial (mesmo falhando depois),
+            // dois sois lavavam a cena e dobravam o passe de sombras.
+            if (fallbackSun != null)
+            {
+                bool otherSun = false;
+                foreach (var light in FindObjectsByType<Light>(FindObjectsSortMode.None))
+                    if (light != null && light != fallbackLight
+                        && light.type == LightType.Directional)
+                        otherSun = true;
+                if (otherSun) Destroy(fallbackSun);
+            }
 
             TryStage("vinheta", () => gameObject.AddComponent<VignetteOverlay>());
 
@@ -187,11 +221,13 @@ namespace KartFamilia
                     Screen.SetResolution(Mathf.RoundToInt(Screen.width * scale),
                         Mathf.RoundToInt(Screen.height * scale), true);
                 Screen.sleepTimeout = SleepTimeout.NeverSleep;
-                Screen.orientation = ScreenOrientation.LandscapeLeft;
+                // Paisagem dos dois lados (virar o celular nao inverte o
+                // jogo de cabeca para baixo nem trava num lado so).
                 Screen.autorotateToLandscapeLeft = true;
                 Screen.autorotateToLandscapeRight = true;
                 Screen.autorotateToPortrait = false;
                 Screen.autorotateToPortraitUpsideDown = false;
+                Screen.orientation = ScreenOrientation.AutoRotation;
             }
         }
     }

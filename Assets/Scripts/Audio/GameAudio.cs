@@ -92,6 +92,7 @@ namespace KartFamilia
         float _shimmerLevel;        // 0..1, fade de entrada/saida do brilho
 
         bool _paused;
+        bool _pausedByApp; // pausa veio do OnApplicationPause (so nos despausamos)
 
         // Roleta de item: ticks acelerando ate o "ding" final.
         float _rouletteLeft, _rouletteTotal, _rouletteNextTick;
@@ -158,7 +159,11 @@ namespace KartFamilia
                 _musicVolume = Mathf.Clamp01(PlayerPrefs.GetFloat(PrefMusic, 0.85f));
 
                 float t0 = Time.realtimeSinceStartup;
-                _clips = BuildAllClips();
+                // Array pre-alocado e preenchido no lugar: se a sintese
+                // falhar no meio, o catch enxerga os clipes ja criados
+                // para destrui-los (antes vazavam, sem dono).
+                _clips = new AudioClip[(int)Sfx.Count];
+                BuildAllClips(_clips);
                 float genMs = (Time.realtimeSinceStartup - t0) * 1000f;
 
                 _voices = new AudioSource[VoiceCount];
@@ -186,9 +191,18 @@ namespace KartFamilia
             }
             catch (Exception e)
             {
-                // Sem audio o jogo continua: tudo vira no-op.
+                // Sem audio o jogo continua: tudo vira no-op. Destroi os
+                // clipes parciais da sintese interrompida e aplica o mudo
+                // mesmo assim (a preferencia lida nao pode se perder).
                 Debug.LogWarning("[GameAudio] sintese falhou, seguindo sem som: " + e.Message);
                 _ready = false;
+                if (_clips != null)
+                {
+                    for (int i = 0; i < _clips.Length; i++)
+                        if (_clips[i] != null) UnityEngine.Object.Destroy(_clips[i]);
+                    _clips = null;
+                }
+                try { ApplyMute(); } catch { }
             }
         }
 
@@ -212,6 +226,29 @@ namespace KartFamilia
         void OnApplicationQuit()
         {
             _quitting = true;
+        }
+
+        // App foi para o fundo (ligacao, trocar de app): pausa musica e
+        // motor; ao voltar, despausa SO se fomos nos que pausamos. Se a
+        // corrida ja estava pausada pelo menu (RaceManager), nao mexemos:
+        // quem despausa e o jogador. O timeScale == 0 na volta cobre a
+        // ordem inversa dos callbacks (pausamos primeiro, o RaceManager
+        // pausou a corrida em seguida e continua pausado no menu).
+        void OnApplicationPause(bool pauseStatus)
+        {
+            if (pauseStatus)
+            {
+                if (!_paused)
+                {
+                    _pausedByApp = true;
+                    SetPaused(true);
+                }
+            }
+            else if (_pausedByApp)
+            {
+                _pausedByApp = false;
+                if (Time.timeScale > 0f) SetPaused(false);
+            }
         }
 
         void OnDestroy()
@@ -264,6 +301,7 @@ namespace KartFamilia
         {
             GameAudio a = Ensure();
             if (a == null) return;
+            if (float.IsNaN(volume01)) return; // NaN envenenaria a mixagem
             a._sfxVolume = Mathf.Clamp01(volume01);
             PlayerPrefs.SetFloat(PrefSfx, a._sfxVolume);
             PlayerPrefs.Save();
@@ -273,6 +311,7 @@ namespace KartFamilia
         {
             GameAudio a = Ensure();
             if (a == null) return;
+            if (float.IsNaN(volume01)) return;
             a._musicVolume = Mathf.Clamp01(volume01);
             PlayerPrefs.SetFloat(PrefMusic, a._musicVolume);
             PlayerPrefs.Save();
@@ -305,6 +344,11 @@ namespace KartFamilia
                 {
                     a._music.Pause(); a._engine.Pause(); a._drift.Pause();
                     a._offroad.Pause(); a._shimmer.Pause();
+                    // Vozes de efeito congelam junto: sem isso um jingle
+                    // longo continuava tocando por cima do menu de pausa.
+                    if (a._voices != null)
+                        for (int i = 0; i < a._voices.Length; i++)
+                            if (a._voices[i] != null) a._voices[i].Pause();
                 }
                 else
                 {
@@ -317,6 +361,10 @@ namespace KartFamilia
                         a._engine.UnPause(); a._drift.UnPause(); a._offroad.UnPause();
                     }
                     if (a._shimmerOn || a._shimmerLevel > 0.001f) a._shimmer.UnPause();
+                    // UnPause em voz que nao estava pausada e no-op.
+                    if (a._voices != null)
+                        for (int i = 0; i < a._voices.Length; i++)
+                            if (a._voices[i] != null) a._voices[i].UnPause();
                 }
             }
             catch { /* nunca travar o jogo por audio */ }
@@ -337,8 +385,19 @@ namespace KartFamilia
             a._engineLevelTarget = 0.09f;
             a._driftLevelTarget = 0f;
             a._offroadLevelTarget = 0f;
+            // Snap dos valores REAIS (nao so os alvos): religar herdando
+            // nivel/tom do fim da corrida anterior dava um ronco alto de
+            // um frame ate a suavizacao do Update alcancar.
+            a._enginePitch = a._enginePitchTarget;
+            a._engineLevel = a._engineLevelTarget;
+            a._driftLevel = 0f;
+            a._offroadLevel = 0f;
             try
             {
+                a._engine.pitch = a._enginePitch;
+                a._engine.volume = a._engineLevel * a._sfxVolume;
+                a._drift.volume = 0f;
+                a._offroad.volume = 0f;
                 if (!a._engine.isPlaying) a._engine.Play();
                 if (!a._drift.isPlaying) a._drift.Play();
                 if (!a._offroad.isPlaying) a._offroad.Play();
@@ -365,6 +424,20 @@ namespace KartFamilia
             a._driftLevelTarget = 0f;
             a._offroadLevelTarget = 0f;
             a.SetShimmer(false);
+            if (a._paused && a._ready)
+            {
+                // Pausado nao tem fade (Update congelado): sem o Stop, ao
+                // despausar o motor voltava no nivel antigo e so entao
+                // descia. Para direto e zera os niveis reais.
+                try
+                {
+                    a._engine.Stop(); a._drift.Stop(); a._offroad.Stop();
+                }
+                catch { }
+                a._engineLevel = 0f;
+                a._driftLevel = 0f;
+                a._offroadLevel = 0f;
+            }
         }
 
         /// <summary>Chamar a cada frame com a velocidade do jogador (0..1).</summary>
@@ -382,6 +455,7 @@ namespace KartFamilia
             GameAudio a = Ensure();
             if (a == null || !a._ready) return;
             if (!a._engineRunning) return; // quem liga e StartEngine (largada)
+            if (float.IsNaN(speed01)) speed01 = 0f; // NaN travaria os alvos
             float s = Mathf.Clamp01(speed01);
             // Tom de brinquedo: sobe com a velocidade, sem ficar estridente.
             a._enginePitchTarget = 0.72f + s * 1.05f + (boosting ? 0.16f : 0f)
@@ -440,7 +514,10 @@ namespace KartFamilia
         public static void StartMenuMusic()
         {
             GameAudio a = Ensure();
-            if (a != null) a.StartMusic(Sfx.MusicMenu, MusicBaseMenu);
+            if (a == null) return;
+            // Menu nunca herda o semitom da ultima volta da corrida anterior.
+            a._finalLapMusic = false;
+            a.StartMusic(Sfx.MusicMenu, MusicBaseMenu);
         }
 
         public static void StartRaceMusic()
@@ -455,8 +532,17 @@ namespace KartFamilia
         {
             GameAudio a = Ensure();
             if (a == null) return;
+            a._finalLapMusic = false;
             a._musicTarget = 0f;
             a._musicStopping = true;
+            if (a._paused && a._ready)
+            {
+                // Pausado nao tem fade: para direto e zera, senao ao
+                // despausar a musica voltava cheia e so entao descia.
+                try { a._music.Stop(); } catch { }
+                a._musicLevel = 0f;
+                a._musicStopping = false;
+            }
         }
 
         /// <summary>
@@ -484,6 +570,7 @@ namespace KartFamilia
                     // O Stop tambem limpa um Pause esquecido de ciclo anterior.
                     _music.Stop();
                     _music.clip = clip;
+                    _music.pitch = 1f; // sem herdar o semitom da ultima volta
                     _musicLevel = 0f;
                     _music.volume = 0f;
                     _music.Play();
@@ -512,6 +599,12 @@ namespace KartFamilia
         void Play(Sfx id, float volume, float pitch, float minInterval)
         {
             if (!_ready || _muted) return;
+            // Pausado, so a UI soa (cliques e o blip do proprio pause, que
+            // o RaceManager toca logo apos SetPaused(true)); efeito de
+            // corrida chamado com o jogo congelado fica em silencio.
+            bool uiSound = id == Sfx.UiMove || id == Sfx.UiConfirm
+                || id == Sfx.UiBack || id == Sfx.PauseBlip;
+            if (_paused && !uiSound) return;
             AudioClip clip = _clips[(int)id];
             if (clip == null) return;
             float now = Time.unscaledTime;
@@ -531,6 +624,10 @@ namespace KartFamilia
                 }
                 _nextVoice = (chosen + 1) % _voices.Length;
                 AudioSource voice = _voices[chosen];
+                // Voz congelada pelo Pause nao solta PlayOneShot novo ate
+                // despausar: para essa voz (sacrifica um efeito congelado)
+                // para o clique da UI sair na hora.
+                if (_paused) voice.Stop();
                 voice.pitch = Mathf.Clamp(pitch, 0.5f, 2f);
                 voice.PlayOneShot(clip,
                     Mathf.Clamp01(volume) * _sfxVolume * SfxMaster);
@@ -647,6 +744,7 @@ namespace KartFamilia
         {
             GameAudio a = Ensure();
             if (a == null || !a._ready) return;
+            if (float.IsNaN(durationSeconds)) durationSeconds = 0.9f;
             a._rouletteTotal = Mathf.Max(0.2f, durationSeconds);
             a._rouletteLeft = a._rouletteTotal;
             a._rouletteNextTick = 0f;
@@ -771,8 +869,11 @@ namespace KartFamilia
         void Update()
         {
             if (!_ready || _paused) return;
-            float dt = Time.unscaledDeltaTime;
-            if (dt <= 0f) return;
+            // Teto de 0,1 s: voltar de um engasgo/background nao pode
+            // teleportar fades e a roleta num frame so. !(dt > 0) tambem
+            // barra NaN.
+            float dt = Mathf.Min(Time.unscaledDeltaTime, 0.1f);
+            if (!(dt > 0f)) return;
             try
             {
                 // Musica: fade + ducking + semitom da ultima volta.
@@ -1205,9 +1306,10 @@ namespace KartFamilia
         // Receitas de cada clipe (geradas uma vez, no Awake)
         // ---------------------------------------------------------------
 
-        static AudioClip[] BuildAllClips()
+        // Preenche o array recebido (do Awake) para a falha parcial ser
+        // visivel e limpavel la; retorna o mesmo array por conveniencia.
+        static AudioClip[] BuildAllClips(AudioClip[] clips)
         {
-            var clips = new AudioClip[(int)Sfx.Count];
             Synth s;
 
             // --- UI ---
