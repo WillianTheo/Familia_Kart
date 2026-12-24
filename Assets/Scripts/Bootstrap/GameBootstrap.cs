@@ -60,7 +60,10 @@ namespace KartFamilia
                 // Ceu pastel de diorama, um tom mais fundo que a neblina para
                 // as nuvens brancas e montanhas se destacarem, mas perto o
                 // bastante para o horizonte nao mostrar costura
-                cam.backgroundColor = new Color(0.84f, 0.91f, 0.98f);
+                // Mesma cor do horizonte da cupula de ceu e perto da
+                // neblina: se a cupula nao carregar, o fundo continua
+                // sendo o ceu creme-azulado do diorama, sem costura
+                cam.backgroundColor = new Color(0.86f, 0.90f, 0.96f);
                 // FOV mais fechado: sensacao de maquete fotografada de perto
                 cam.fieldOfView = 55f;
                 cam.allowHDR = false; // built-in: HDR so custaria banda no celular
@@ -80,9 +83,17 @@ namespace KartFamilia
                 fallbackSun = new GameObject("SolReserva");
                 fallbackLight = fallbackSun.AddComponent<Light>();
                 fallbackLight.type = LightType.Directional;
-                fallbackLight.intensity = 1.25f;
-                fallbackLight.color = new Color(1f, 0.96f, 0.88f);
-                fallbackSun.transform.rotation = Quaternion.Euler(47f, -32f, 0f);
+                // Identico ao sol oficial do TrackBuilder (angulo,
+                // cor, intensidade, sombra): se a pista falhar, a
+                // cena que sobra tem a mesma tarde dourada, nao uma
+                // luz de emergencia com outra cara.
+                fallbackLight.intensity = 1.32f;
+                fallbackLight.color = new Color(1f, 0.90f, 0.74f);
+                fallbackLight.shadows = LightShadows.Soft;
+                fallbackLight.shadowStrength = 0.62f;
+                fallbackLight.shadowBias = 0.03f;
+                fallbackLight.shadowNormalBias = 0.40f;
+                fallbackSun.transform.rotation = Quaternion.Euler(46f, -38f, 0f);
 
                 var audio = new GameObject("AudioListener");
                 audio.AddComponent<AudioListener>();
@@ -252,9 +263,10 @@ namespace KartFamilia
                     float dx = x / (float)(size - 1) * 2f - 1f;
                     float dy = y / (float)(size - 1) * 2f - 1f;
                     float dist = Mathf.Sqrt(dx * dx + dy * dy);
-                    float alpha = Mathf.Clamp01((dist - 0.84f) / 0.52f);
-                    // Vinheta mais leve e quente: emoldura sem apagar o pastel
-                    alpha = alpha * alpha * 0.20f;
+                    float alpha = Mathf.Clamp01((dist - 0.86f) / 0.52f);
+                    // Vinheta leve e quente: emoldura a maquete sem
+                    // escurecer HUD nem apagar o pastel dos cantos
+                    alpha = alpha * alpha * 0.17f;
                     _tex.SetPixel(x, y, new Color(0.16f, 0.10f, 0.20f, alpha));
                 }
             _tex.Apply();

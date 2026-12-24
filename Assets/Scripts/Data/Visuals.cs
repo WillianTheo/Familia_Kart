@@ -16,6 +16,8 @@ namespace KartFamilia
         static readonly Dictionary<string, Material> EmissiveCache = new Dictionary<string, Material>();
         static readonly Dictionary<Color, Material> TransparentCache = new Dictionary<Color, Material>();
         static readonly Dictionary<string, Mesh> ConeCache = new Dictionary<string, Mesh>();
+        static readonly Dictionary<string, Material> TexturedCache = new Dictionary<string, Material>();
+        static readonly Dictionary<string, Texture2D> TextureCache = new Dictionary<string, Texture2D>();
         static Mesh _sphereMesh;
         static Shader _shader;
         static Material _fontDepthTested; // clone cacheado p/ baloes de fala
@@ -125,8 +127,10 @@ namespace KartFamilia
             m = new Material(Std);
             m.color = color;
             m.SetFloat("_Metallic", 0f);
-            // Brilho contido: pastel saturado sem veu especular do sol
-            m.SetFloat("_Glossiness", 0.27f);
+            // Brilho contido: pastel saturado sem veu especular do sol.
+            // 0.24 le como vinil fosco de brinquedo; acima disso o sol
+            // quente lava a cor das copas/paredes viradas para ele.
+            m.SetFloat("_Glossiness", 0.24f);
             m.enableInstancing = true;
             Cache[color] = m;
             return m;
@@ -140,8 +144,12 @@ namespace KartFamilia
             if (GlossyCache.TryGetValue(color, out m) && m != null) return m;
             m = new Material(Std);
             m.color = color;
-            m.SetFloat("_Metallic", 0.05f);
-            m.SetFloat("_Glossiness", 0.80f);
+            // Verniz sobre plastico pintado nao e metal: metallic > 0
+            // escurece o difuso e tinge o reflexo, sujando o pastel.
+            // O brilho vem so do glossiness (0.78: reflexo do sol
+            // definido, mas sem virar espelho no celular).
+            m.SetFloat("_Metallic", 0f);
+            m.SetFloat("_Glossiness", 0.78f);
             m.enableInstancing = true;
             GlossyCache[color] = m;
             return m;
@@ -156,7 +164,8 @@ namespace KartFamilia
             if (EmissiveCache.TryGetValue(key, out m) && m != null) return m;
             m = new Material(Std);
             m.color = color;
-            m.SetFloat("_Glossiness", 0.4f);
+            m.SetFloat("_Metallic", 0f);
+            m.SetFloat("_Glossiness", 0.35f);
             m.enableInstancing = true;
             m.EnableKeyword("_EMISSION");
             m.SetColor("_EmissionColor", color * intensity);
@@ -189,7 +198,9 @@ namespace KartFamilia
             var m = new Material(Std);
             m.color = color;
             m.SetFloat("_Mode", 3f); // Transparent
-            m.SetFloat("_Glossiness", 0.1f);
+            m.SetFloat("_Metallic", 0f);
+            // Leve sheen: ondinhas/brilhos do lago pegam um fio de sol
+            m.SetFloat("_Glossiness", 0.15f);
             m.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
             m.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
             m.SetInt("_ZWrite", 0);
@@ -198,6 +209,203 @@ namespace KartFamilia
             m.DisableKeyword("_ALPHAPREMULTIPLY_ON");
             m.renderQueue = 3000;
             return m;
+        }
+
+        /// <summary>
+        /// Material com textura procedural quase-branca (a cor vem do
+        /// material): telha, madeira, pedra, reboco e folha ganham
+        /// relevo de maquete sem nenhum asset novo. Cacheado por
+        /// textura+cor+escala+brilho; texturas tem no maximo 128px.
+        /// </summary>
+        public static Material Textured(Color color, Texture2D tex,
+            float glossiness, float scaleX = 1f, float scaleY = 1f)
+        {
+            if (tex == null) return Mat(color);
+            string key = tex.name + "|" + color.r + "|" + color.g + "|" + color.b
+                + "|" + glossiness + "|" + scaleX + "|" + scaleY;
+            Material m;
+            if (TexturedCache.TryGetValue(key, out m) && m != null) return m;
+            m = new Material(Std);
+            m.color = color;
+            m.mainTexture = tex;
+            m.mainTextureScale = new Vector2(scaleX, scaleY);
+            m.SetFloat("_Metallic", 0f);
+            m.SetFloat("_Glossiness", glossiness);
+            m.enableInstancing = true;
+            TexturedCache[key] = m;
+            return m;
+        }
+
+        /// <summary>Telhado envernizado com fileiras de telhas.</summary>
+        public static Material RoofMat(Color color)
+        {
+            // UV do cone da a volta inteira (u 0..1): 8 repeticoes =
+            // telhas legiveis sem virar ruido de longe.
+            return Textured(color, RoofTexture(), 0.72f, 8f, 3f);
+        }
+
+        /// <summary>Madeira pintada com tabuas e veio sutil.</summary>
+        public static Material WoodMat(Color color, float repeatX = 1f)
+        {
+            return Textured(color, WoodTexture(), 0.30f, repeatX, 1f);
+        }
+
+        /// <summary>Pedra de maquete: blocos arredondados com junta.</summary>
+        public static Material StoneMat(Color color, float repeatX = 2f)
+        {
+            return Textured(color, StoneTexture(), 0.18f, repeatX, 1f);
+        }
+
+        /// <summary>Parede rebocada pastel, so um grao de tinta.</summary>
+        public static Material StuccoMat(Color color, float repeatX = 3f)
+        {
+            return Textured(color, StuccoTexture(), 0.22f, repeatX, 1.5f);
+        }
+
+        /// <summary>Copa de arvore/arbusto com pontinhos de folha.</summary>
+        public static Material CanopyMat(Color color)
+        {
+            return Textured(color, LeafTexture(), 0.20f, 2f, 2f);
+        }
+
+        // Hash deterministico 0..1 por celula: variacao estavel entre
+        // builds (nada de Random sem semente mudando o cenario).
+        static float CellHash(int x, int y, int seed)
+        {
+            int h = x * 374761393 + y * 668265263 + seed * 974634211;
+            h = (h ^ (h >> 13)) * 1274126177;
+            return ((h ^ (h >> 16)) & 1023) / 1023f;
+        }
+
+        static Texture2D MakeTexture(string name, int size,
+            System.Func<int, int, float> shade)
+        {
+            Texture2D tex;
+            if (TextureCache.TryGetValue(name, out tex) && tex != null) return tex;
+            tex = new Texture2D(size, size);
+            tex.name = name;
+            for (int y = 0; y < size; y++)
+                for (int x = 0; x < size; x++)
+                {
+                    float v = Mathf.Clamp(shade(x, y), 0.55f, 1.12f);
+                    tex.SetPixel(x, y, new Color(v, v, v));
+                }
+            tex.Apply();
+            tex.wrapMode = TextureWrapMode.Repeat;
+            tex.filterMode = FilterMode.Bilinear;
+            tex.anisoLevel = 4;
+            TextureCache[name] = tex;
+            return tex;
+        }
+
+        static Texture2D RoofTexture()
+        {
+            // Fileiras de telha: sombra na borda inferior de cada
+            // fileira, junta vertical desencontrada e leve variacao
+            // por telha. Contraste contido para nao brigar com o sol.
+            return MakeTexture("Telhas", 128, (x, y) =>
+            {
+                int row = y / 16;
+                int inRow = y % 16;
+                int col = (x + (row % 2) * 8) / 16;
+                float v = 0.94f + CellHash(col, row, 11) * 0.10f;
+                if (inRow < 2) v *= 0.78f;            // sombra da fileira
+                else if (inRow < 4) v *= 1.05f;       // brilho do beiral
+                if ((x + (row % 2) * 8) % 16 == 0) v *= 0.86f; // junta
+                return v;
+            });
+        }
+
+        static Texture2D WoodTexture()
+        {
+            // Tabuas horizontais com veio senoidal e um nozinho raro.
+            return MakeTexture("Madeira", 128, (x, y) =>
+            {
+                int plank = y / 32;
+                float v = 0.95f + CellHash(plank, 3, 23) * 0.07f;
+                float grain = Mathf.Sin((y + Mathf.Sin(x * 0.11f) * 2.2f) * 1.35f);
+                v *= 0.985f + grain * 0.025f;
+                if (y % 32 < 2) v *= 0.80f;           // junta da tabua
+                if (CellHash(x / 16, y / 16, 37) > 0.965f
+                    && (x % 16) > 5 && (x % 16) < 11
+                    && (y % 16) > 5 && (y % 16) < 11) v *= 0.88f; // no
+                return v;
+            });
+        }
+
+        static Texture2D StoneTexture()
+        {
+            // Blocos desencontrados com junta escura e topo claro:
+            // le como pedra empilhada de maquete mesmo de longe.
+            return MakeTexture("Pedra", 128, (x, y) =>
+            {
+                int row = y / 32;
+                int col = (x + (row % 2) * 32) / 64;
+                float v = 0.93f + CellHash(col, row, 41) * 0.11f;
+                int lx = (x + (row % 2) * 32) % 64;
+                int ly = y % 32;
+                if (lx < 3 || ly < 3) v *= 0.76f;     // junta
+                else if (ly > 27) v *= 1.05f;         // luz no topo
+                v *= 0.99f + CellHash(x, y, 43) * 0.03f;
+                return v;
+            });
+        }
+
+        static Texture2D StuccoTexture()
+        {
+            // Grao finissimo de tinta/reboco: quebra o plastico
+            // chapado da parede sem sujar o pastel.
+            return MakeTexture("Reboco", 128, (x, y) =>
+            {
+                float blotch = CellHash(x / 24, y / 24, 53);
+                float grain = CellHash(x, y, 59);
+                return 0.965f + blotch * 0.045f + grain * 0.025f;
+            });
+        }
+
+        static Texture2D LeafTexture()
+        {
+            // Cachinhos de folha: celulas de 8px com tom proprio e
+            // pontinho claro de sol em algumas. Na esfera da copa
+            // vira textura de folhagem de brinquedo, nao ruido.
+            return MakeTexture("Folhas", 128, (x, y) =>
+            {
+                float cell = CellHash(x / 8, y / 8, 67);
+                float v = 0.88f + cell * 0.20f;
+                if (CellHash(x / 4, y / 4, 71) > 0.90f) v *= 1.07f;
+                if (CellHash(x, y, 73) > 0.985f) v *= 0.82f;
+                return v;
+            });
+        }
+
+        /// <summary>
+        /// Toalha xadrez de piquenique (vermelho/branco de verdade,
+        /// nao multiplicador): 64px, repetida pela escala do material.
+        /// </summary>
+        public static Texture2D GinghamTexture()
+        {
+            Texture2D tex;
+            if (TextureCache.TryGetValue("ToalhaXadrez", out tex) && tex != null)
+                return tex;
+            tex = new Texture2D(64, 64);
+            tex.name = "ToalhaXadrez";
+            var red = new Color(0.92f, 0.32f, 0.30f);
+            var cream = new Color(0.99f, 0.96f, 0.90f);
+            for (int y = 0; y < 64; y++)
+                for (int x = 0; x < 64; x++)
+                {
+                    bool vx = (x / 16) % 2 == 0;
+                    bool hy = (y / 16) % 2 == 0;
+                    Color c = vx && hy ? red
+                        : vx || hy ? Color.Lerp(red, cream, 0.55f) : cream;
+                    tex.SetPixel(x, y, c);
+                }
+            tex.Apply();
+            tex.wrapMode = TextureWrapMode.Repeat;
+            tex.filterMode = FilterMode.Bilinear;
+            tex.anisoLevel = 4;
+            TextureCache["ToalhaXadrez"] = tex;
+            return tex;
         }
 
         /// <summary>
@@ -470,26 +678,46 @@ namespace KartFamilia
                 cachedRenderer.receiveShadows = true;
                 return go;
             }
+            // Vertices duplicados por segmento: UV continuo ao redor
+            // (u da a volta, v sobe) para a textura de telha assentar
+            // no telhado conico sem costura esticada, e normais suaves
+            // calculadas a mao (RecalculateNormals com vertice
+            // duplicado achataria cada faceta; orelha/montanha/telhado
+            // de brinquedo pedem curva macia).
             var verts = new List<Vector3>();
+            var normals = new List<Vector3>();
+            var uvs = new List<Vector2>();
             var tris = new List<int>();
-            verts.Add(new Vector3(0f, height * 0.5f, 0f)); // topo 0
-            verts.Add(new Vector3(0f, -height * 0.5f, 0f)); // centro base 1
+            float slope = radius / Mathf.Max(0.01f, height);
             for (int i = 0; i < segments; i++)
             {
-                float a = i / (float)segments * Mathf.PI * 2f;
-                verts.Add(new Vector3(Mathf.Cos(a) * radius, -height * 0.5f, Mathf.Sin(a) * radius));
-            }
-            for (int i = 0; i < segments; i++)
-            {
-                int cur = 2 + i;
-                int next = 2 + (i + 1) % segments;
-                tris.Add(0); tris.Add(next); tris.Add(cur);
-                tris.Add(1); tris.Add(cur); tris.Add(next);
+                float a0 = i / (float)segments * Mathf.PI * 2f;
+                float a1 = (i + 1) / (float)segments * Mathf.PI * 2f;
+                float am = (a0 + a1) * 0.5f;
+                var p0 = new Vector3(Mathf.Cos(a0) * radius, -height * 0.5f, Mathf.Sin(a0) * radius);
+                var p1 = new Vector3(Mathf.Cos(a1) * radius, -height * 0.5f, Mathf.Sin(a1) * radius);
+                var n0 = new Vector3(Mathf.Cos(a0), slope, Mathf.Sin(a0)).normalized;
+                var n1 = new Vector3(Mathf.Cos(a1), slope, Mathf.Sin(a1)).normalized;
+                var nm = new Vector3(Mathf.Cos(am), slope + 0.35f, Mathf.Sin(am)).normalized;
+                int b = verts.Count;
+                verts.Add(new Vector3(0f, height * 0.5f, 0f)); normals.Add(nm);
+                uvs.Add(new Vector2((i + 0.5f) / segments, 1f));
+                verts.Add(p1); normals.Add(n1); uvs.Add(new Vector2((i + 1f) / segments, 0f));
+                verts.Add(p0); normals.Add(n0); uvs.Add(new Vector2(i / (float)segments, 0f));
+                tris.Add(b); tris.Add(b + 1); tris.Add(b + 2);
+                // Tampa da base com normais proprias (para baixo)
+                verts.Add(new Vector3(0f, -height * 0.5f, 0f)); normals.Add(Vector3.down);
+                uvs.Add(new Vector2(0.5f, 0.5f));
+                verts.Add(p0); normals.Add(Vector3.down); uvs.Add(new Vector2(i / (float)segments, 0f));
+                verts.Add(p1); normals.Add(Vector3.down); uvs.Add(new Vector2((i + 1f) / segments, 0f));
+                tris.Add(b + 3); tris.Add(b + 4); tris.Add(b + 5);
             }
             var mesh = new Mesh();
             mesh.SetVertices(verts);
+            mesh.SetNormals(normals);
+            mesh.SetUVs(0, uvs);
             mesh.SetTriangles(tris, 0);
-            mesh.RecalculateNormals();
+            mesh.RecalculateBounds();
             ConeCache[coneKey] = mesh;
             go.AddComponent<MeshFilter>().sharedMesh = mesh;
             var renderer = go.AddComponent<MeshRenderer>();
