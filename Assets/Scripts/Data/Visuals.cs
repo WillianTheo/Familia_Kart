@@ -19,14 +19,37 @@ namespace KartFamilia
         static Mesh _sphereMesh;
         static Shader _shader;
 
-        static Shader Std
+        /// <summary>
+        /// Shader base de todos os materiais. CUIDADO (bug da tela preta no
+        /// Android, build #2): sem nenhum material asset no projeto, o Unity
+        /// REMOVE o shader Standard do build (shader stripping) e
+        /// Shader.Find("Standard") volta null; new Material(null) lanca
+        /// excecao e derrubava o Awake antes da camera existir.
+        /// Defesas, nesta ordem:
+        /// 1) Assets/Resources/StandardKeepAlive.mat referencia o Standard,
+        ///    forcando a inclusao dele no build (Resources sempre entra);
+        /// 2) se mesmo assim vier null, usa o shader desse material;
+        /// 3) ultimo recurso: Sprites/Default (sempre incluido), sem luz
+        ///    mas com cor — feio, porem nunca tela preta.
+        /// </summary>
+        public static Shader StdShader
         {
             get
             {
-                if (_shader == null) _shader = Shader.Find("Standard");
+                if (_shader != null) return _shader;
+                _shader = Shader.Find("Standard");
+                if (_shader == null)
+                {
+                    var keepAlive = Resources.Load<Material>("StandardKeepAlive");
+                    if (keepAlive != null) _shader = keepAlive.shader;
+                }
+                if (_shader == null) _shader = Shader.Find("Sprites/Default");
+                if (_shader == null) _shader = Shader.Find("Hidden/Internal-Colored");
                 return _shader;
             }
         }
+
+        static Shader Std { get { return StdShader; } }
 
         /// <summary>Material padrao do diorama: fosco macio, leve brilho de vinil.</summary>
         public static Material Mat(Color color)

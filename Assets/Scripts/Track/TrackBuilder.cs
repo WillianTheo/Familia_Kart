@@ -69,7 +69,7 @@ namespace KartFamilia
             tex.wrapMode = TextureWrapMode.Repeat;
             tex.filterMode = FilterMode.Bilinear;
             tex.anisoLevel = 4;
-            var mat = new Material(Shader.Find("Standard"));
+            var mat = new Material(Visuals.StdShader);
             mat.mainTexture = tex;
             mat.mainTextureScale = new Vector2(46f, 46f);
             mat.SetFloat("_Glossiness", 0.08f);
@@ -121,7 +121,7 @@ namespace KartFamilia
             var go = new GameObject(parity >= 0 ? "Bordas" : "Pista");
             go.transform.SetParent(root, false);
             go.AddComponent<MeshFilter>().sharedMesh = mesh;
-            var mat = new Material(Shader.Find("Standard"));
+            var mat = new Material(Visuals.StdShader);
             mat.color = color;
             mat.SetFloat("_Glossiness", 0.28f);
             var renderer = go.AddComponent<MeshRenderer>();
@@ -215,7 +215,7 @@ namespace KartFamilia
                         ? new Color(0.16f, 0.16f, 0.20f) : CurbWhite);
             tex.Apply();
             tex.anisoLevel = 4;
-            var mat = new Material(Shader.Find("Standard"));
+            var mat = new Material(Visuals.StdShader);
             mat.mainTexture = tex;
             mat.SetFloat("_Glossiness", 0.3f);
             Vector3 p = track.PointAtDistance(0f, 0f);
@@ -273,7 +273,7 @@ namespace KartFamilia
                         ? new Color(0.16f, 0.16f, 0.20f) : CurbWhite);
             bannerTex.Apply();
             bannerTex.anisoLevel = 4;
-            var bannerMat = new Material(Shader.Find("Standard"));
+            var bannerMat = new Material(Visuals.StdShader);
             bannerMat.mainTexture = bannerTex;
             bannerMat.SetFloat("_Glossiness", 0.35f);
             var banner = Visuals.Box("Faixa", root, p + Vector3.up * 7.6f,

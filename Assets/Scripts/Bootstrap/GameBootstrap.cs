@@ -39,13 +39,11 @@ namespace KartFamilia
             }
             _started = true;
 
-            ApplyAdaptiveQuality();
-
-            var track = new TrackSpline();
-
-            var world = new GameObject("Mundo");
-            TrackBuilder.Build(track, world.transform);
-
+            // ORDEM A PROVA DE TELA PRETA (bug do Android, build #2):
+            // camera e luz nascem PRIMEIRO, com cor de ceu. Se qualquer
+            // etapa seguinte falhar, o jogador ve ceu + aviso na tela,
+            // nunca um preto sem explicacao. Cada etapa vai isolada em
+            // try/catch: uma falha nao derruba as outras.
             var camGo = new GameObject("CameraPrincipal");
             var cam = camGo.AddComponent<Camera>();
             cam.clearFlags = CameraClearFlags.SolidColor;
@@ -59,21 +57,95 @@ namespace KartFamilia
             cam.allowMSAA = true;
             cam.nearClipPlane = 0.3f;
             cam.farClipPlane = 700f;
+            cam.cullingMask = ~0;
+            cam.enabled = true;
             camGo.tag = "MainCamera";
+            camGo.transform.position = new Vector3(0f, 26f, -34f);
+            camGo.transform.LookAt(Vector3.zero);
             var chase = camGo.AddComponent<ChaseCamera>();
-            gameObject.AddComponent<VignetteOverlay>();
+
+            // Sol de reserva: o TrackBuilder cria o sol "oficial"; se ele
+            // falhar no meio, esta luz garante cena iluminada mesmo assim.
+            // (Se os dois existirem, o reserva se apaga no fim do Awake.)
+            var fallbackSun = new GameObject("SolReserva");
+            var fallbackLight = fallbackSun.AddComponent<Light>();
+            fallbackLight.type = LightType.Directional;
+            fallbackLight.intensity = 1.25f;
+            fallbackLight.color = new Color(1f, 0.96f, 0.88f);
+            fallbackSun.transform.rotation = Quaternion.Euler(47f, -32f, 0f);
 
             var audio = new GameObject("AudioListener");
             audio.AddComponent<AudioListener>();
-            // Som e musica 100% sintetizados em codigo (sem arquivos).
-            GameAudio.Initialize();
-            GameAudio.StartMenuMusic();
 
-            var kartRoot = new GameObject("Karts");
-            var raceGo = new GameObject("Corrida");
-            var items = raceGo.AddComponent<ItemManager>();
-            var race = raceGo.AddComponent<RaceManager>();
-            race.Init(track, items, chase, kartRoot.transform);
+            TryStage("qualidade", ApplyAdaptiveQuality);
+
+            var track = new TrackSpline();
+            bool trackOk = TryStage("pista", () =>
+            {
+                var world = new GameObject("Mundo");
+                TrackBuilder.Build(track, world.transform);
+            });
+            if (trackOk) Destroy(fallbackSun);
+
+            TryStage("vinheta", () => gameObject.AddComponent<VignetteOverlay>());
+
+            // Som e musica 100% sintetizados em codigo (sem arquivos).
+            TryStage("audio", () =>
+            {
+                GameAudio.Initialize();
+                GameAudio.StartMenuMusic();
+            });
+
+            // A corrida/menu nasce mesmo se a pista falhou: o menu IMGUI
+            // aparece e o aviso de erro explica o que houve.
+            TryStage("corrida", () =>
+            {
+                var kartRoot = new GameObject("Karts");
+                var raceGo = new GameObject("Corrida");
+                var items = raceGo.AddComponent<ItemManager>();
+                var race = raceGo.AddComponent<RaceManager>();
+                race.Init(track, items, chase, kartRoot.transform);
+            });
+        }
+
+        // Erros de boot mostrados na tela (diagnostico sem cabo/logcat).
+        static string _bootErrors = "";
+
+        static bool TryStage(string name, System.Action stage)
+        {
+            try
+            {
+                stage();
+                return true;
+            }
+            catch (System.Exception e)
+            {
+                Debug.LogException(e);
+                _bootErrors += "[" + name + "] " + e.GetType().Name
+                    + ": " + e.Message + "\n";
+                return false;
+            }
+        }
+
+        void OnGUI()
+        {
+            if (string.IsNullOrEmpty(_bootErrors)) return;
+            GUI.matrix = Matrix4x4.identity;
+            GUI.depth = -100; // por cima de tudo
+            var style = new GUIStyle(GUI.skin.label);
+            style.fontSize = Mathf.Max(14, Screen.height / 36);
+            style.normal.textColor = Color.white;
+            style.wordWrap = true;
+            float w = Screen.width * 0.92f;
+            float h = Screen.height * 0.34f;
+            var rect = new Rect((Screen.width - w) / 2f, 12f, w, h);
+            GUI.color = new Color(0.55f, 0.08f, 0.08f, 0.92f);
+            GUI.Box(rect, "");
+            GUI.color = Color.white;
+            GUI.Label(new Rect(rect.x + 14f, rect.y + 10f,
+                    rect.width - 28f, rect.height - 20f),
+                "Ops! Algo falhou ao montar o jogo. Manda uma foto desta tela:\n"
+                + _bootErrors, style);
         }
 
         /// <summary>
