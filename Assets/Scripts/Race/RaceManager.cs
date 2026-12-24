@@ -84,6 +84,24 @@ namespace KartFamilia
         float _tapW, _tapH; // tamanho logico do ultimo desenho
         Vector2 _pointerLogical = new Vector2(-9999f, -9999f);
         bool _pointerDown;
+        // Build #10: o polling manual (Input.GetTouch no Update) nao
+        // registrou toque nenhum no Android do Willian, embora na
+        // #9 os toques chegassem pelo IMGUI (deslocados pelo teto
+        // de resolucao, ja removido). Agora sao TRES caminhos
+        // redundantes para o mesmo alvo, com deduplicacao: dedo
+        // manual, mouse (emulado pelo toque) e GUI.Button
+        // invisivel do IMGUI. Qualquer um que funcione no aparelho
+        // acerta; os outros sao ignorados pela janela de dedupe.
+        TapAction _lastTapAction = TapAction.None;
+        int _lastTapArg = -1;
+        float _lastTapAt = -10f; // realtime
+        string _lastTapInfo = "-"; // diagnostico na tela
+        readonly HashSet<int> _activeFingers = new HashSet<int>();
+        readonly Dictionary<int, Vector2> _fingerStart =
+            new Dictionary<int, Vector2>();
+        readonly Dictionary<int, float> _fingerStartAt =
+            new Dictionary<int, float>();
+        readonly HashSet<int> _fingerFired = new HashSet<int>();
         float _lastErrorLogTime = -10f; // throttle do LogException
         int _frameCount;
         float _lastDt;
@@ -261,27 +279,95 @@ namespace KartFamilia
                 { Rect = rect, Action = action, Arg = arg });
         }
 
-        // Chamado no Update: toque que COMECA dentro de um alvo do
-        // menu/pausa/resultado dispara na hora (sem esperar soltar).
+        // Dispara uma acao de toque com deduplicacao: o mesmo toque
+        // chega por ate tres caminhos (dedo manual no Began, mouse
+        // emulado, GUI.Button no soltar). Mesma acao+argumento em
+        // menos de 1s = mesmo toque, ignora (sem isso o Som
+        // ligava/desligava de volta ao segurar o dedo).
+        void FireTap(TapAction action, int arg, string source)
+        {
+            float now = Time.realtimeSinceStartup;
+            if (action == _lastTapAction && arg == _lastTapArg
+                && now - _lastTapAt < 1.0f) return;
+            _lastTapAction = action;
+            _lastTapArg = arg;
+            _lastTapAt = now;
+            _lastTapInfo = action + "/" + arg + " via " + source;
+            try { DoTapAction(new TapTarget
+                { Action = action, Arg = arg }); }
+            catch (System.Exception e) { NoteError("toque-menu", e); }
+        }
+
+        void HitTestTap(Vector2 logical, string source)
+        {
+            if (_tapTargets.Count == 0) return;
+            // Ultimo desenhado = por cima: testa de tras para frente.
+            for (int i = _tapTargets.Count - 1; i >= 0; i--)
+            {
+                var target = _tapTargets[i];
+                if (!target.Rect.Contains(logical)) continue;
+                FireTap(target.Action, target.Arg, source);
+                return;
+            }
+            _lastTapInfo = "fora (" + logical.x.ToString("0")
+                + "," + logical.y.ToString("0") + ") via " + source;
+        }
+
+        // Chamado no Update. Nao depende so do TouchPhase.Began
+        // (build #10: toque morto no aparelho): dispara no Began,
+        // no primeiro avistamento do dedo em qualquer fase, ao
+        // soltar dentro do alvo se nada disparou, e pelo mouse
+        // emulado sempre (nao so com touchCount==0).
         void PollMenuTaps()
         {
             _pointerDown = false;
-            Vector2? tap = null;
             for (int i = 0; i < Input.touchCount; i++)
             {
                 Touch t = Input.GetTouch(i);
-                if (t.phase == TouchPhase.Ended
-                    || t.phase == TouchPhase.Canceled) continue;
-                _pointerLogical = ScreenToLogical(t.position);
-                _pointerDown = true;
-                if (t.phase == TouchPhase.Began) tap = _pointerLogical;
+                Vector2 p = ScreenToLogical(t.position);
+                _pointerLogical = p;
+                bool ended = t.phase == TouchPhase.Ended
+                    || t.phase == TouchPhase.Canceled;
+                if (!ended) _pointerDown = true;
+                if (!_activeFingers.Contains(t.fingerId))
+                {
+                    _activeFingers.Add(t.fingerId);
+                    _fingerStart[t.fingerId] = p;
+                    _fingerStartAt[t.fingerId] =
+                        Time.realtimeSinceStartup;
+                    if (!ended)
+                    {
+                        _fingerFired.Add(t.fingerId);
+                        HitTestTap(p, "dedo");
+                    }
+                }
+                if (ended)
+                {
+                    // Began perdido entre frames (fps baixo): toque
+                    // curto que comecou e soltou no mesmo lugar vale.
+                    if (!_fingerFired.Contains(t.fingerId)
+                        && t.phase == TouchPhase.Ended
+                        && _fingerStartAt.TryGetValue(t.fingerId,
+                            out float startedAt)
+                        && Time.realtimeSinceStartup - startedAt < 0.7f)
+                        HitTestTap(p, "soltou");
+                    _activeFingers.Remove(t.fingerId);
+                    _fingerStart.Remove(t.fingerId);
+                    _fingerStartAt.Remove(t.fingerId);
+                    _fingerFired.Remove(t.fingerId);
+                }
             }
-            if (Input.touchCount == 0)
+            // Mouse sempre (editor/PC e emulacao do toque no
+            // Android): se Input.GetTouch nao entregar nada no
+            // aparelho, o mouse emulado ainda acerta o alvo.
+            if (Input.GetMouseButton(0))
             {
                 _pointerLogical = ScreenToLogical(Input.mousePosition);
-                _pointerDown = Input.GetMouseButton(0);
-                if (Input.GetMouseButtonDown(0)) tap = _pointerLogical;
+                _pointerDown = true;
             }
+            if (Input.GetMouseButtonDown(0))
+                HitTestTap(ScreenToLogical(Input.mousePosition),
+                    "mouse");
             // Teclado/controle tambem largam: Enter/Espaco/A no menu
             // ou resultado, sem depender de toque nenhum.
             if ((_state == RaceState.Menu || _state == RaceState.Finished)
@@ -290,18 +376,8 @@ namespace KartFamilia
                     || Input.GetKeyDown(KeyCode.Space)
                     || Input.GetKeyDown(KeyCode.JoystickButton0)))
             {
+                _lastTapInfo = "Start via tecla";
                 StartRace();
-                return;
-            }
-            if (tap == null || _tapTargets.Count == 0) return;
-            // Ultimo desenhado = por cima: testa de tras para frente.
-            for (int i = _tapTargets.Count - 1; i >= 0; i--)
-            {
-                var target = _tapTargets[i];
-                if (!target.Rect.Contains(tap.Value)) continue;
-                try { DoTapAction(target); }
-                catch (System.Exception e) { NoteError("toque-menu", e); }
-                return;
             }
         }
 
@@ -1119,6 +1195,12 @@ namespace KartFamilia
             GUI.contentColor = fg;
             GUI.Label(r, text, style);
             GUI.contentColor = old;
+            // Caminho redundante IMGUI (build #9 provou que o toque
+            // chega por aqui no aparelho; o deslocamento era o teto
+            // de resolucao, removido). Dedupe no FireTap impede
+            // disparar duas vezes com o caminho manual.
+            if (GUI.Button(rect, "", _invisible))
+                FireTap(action, arg, "imgui");
         }
 
         void OnGUI()
@@ -1161,6 +1243,7 @@ namespace KartFamilia
             {
                 DrawMenu(w, h);
                 DrawErrorBar(w, h);
+                DrawTouchDebug(w, h);
             }
             else
             {
@@ -1323,6 +1406,8 @@ namespace KartFamilia
                     cell.width * pop, cell.height * pop);
                 DrawPilotCard(rect, def, selected);
                 RegisterTap(cell, TapAction.Pilot, i);
+                if (GUI.Button(cell, "", _invisible))
+                    FireTap(TapAction.Pilot, i, "imgui");
             }
 
             // Rodape: dificuldade segmentada a esquerda, CORRER a direita
@@ -1849,6 +1934,33 @@ namespace KartFamilia
             GUI.Label(er, "ERRO " + _lastError, _dbg);
         }
 
+        // Diagnostico de toque no menu (build #10: toque morto sem
+        // explicacao). Uma foto mostra se o dedo chega
+        // (toque>0 / marcador dourado sob o dedo), onde cai em
+        // coordenadas logicas, quantos alvos existem e qual foi a
+        // ultima acao e por qual caminho. Sai junto com o DBG
+        // quando o Willian confirmar jogando no aparelho.
+        void DrawTouchDebug(float w, float h)
+        {
+            Vector4 si = PlayerInputReader.SafeInsets();
+            string line = "TOQUE n=" + Input.touchCount
+                + " pos=(" + _pointerLogical.x.ToString("0") + ","
+                + _pointerLogical.y.ToString("0") + ")"
+                + " alvos=" + _tapTargets.Count
+                + " ult=" + _lastTapInfo
+                + " tela=" + Screen.width + "x" + Screen.height
+                + " f=" + _frameCount;
+            float dbgW = Mathf.Min(860f, w - 24f);
+            var rect = new Rect((w - dbgW) * 0.5f,
+                h - 72f - si.w, dbgW, 28f);
+            DrawRound(rect, new Color(0.02f, 0.05f, 0.08f, 0.55f));
+            GUI.Label(rect, line, _dbg);
+            if (_pointerDown)
+                DrawCircle(new Rect(_pointerLogical.x - 18f,
+                    _pointerLogical.y - 18f, 36f, 36f),
+                    new Color(Gold.r, Gold.g, Gold.b, 0.65f));
+        }
+
         void DrawDebugLine(float w, float h)
         {
             if (_player == null) return;
@@ -1863,6 +1975,7 @@ namespace KartFamilia
                 + " vel=" + _player.Speed.ToString("0.0")
                 + " trava=" + (_player.ControlsLocked ? "S" : "N")
                 + " ia=" + aiThrottle.ToString("0.00")
+                + " toque=" + Input.touchCount
                 + " f=" + _frameCount;
             // Embaixo, no centro, logo acima dos botoes de toque: no topo
             // ela atropelava os paineis do HUD em telas 4:3 (w=960).

@@ -111,6 +111,16 @@ namespace KartFamilia
             }
             _started = true;
 
+            // Entrada explicita (build #10: toque morto no Android):
+            // multitoque ligado e toque emulando mouse, para os tres
+            // caminhos de leitura (dedo, mouse, IMGUI) terem chance.
+            try
+            {
+                Input.multiTouchEnabled = true;
+                Input.simulateMouseWithTouches = true;
+            }
+            catch (System.Exception e) { Debug.LogException(e); }
+
             TryStage("qualidade", ApplyAdaptiveQuality);
             // Governador de qualidade: so ABAIXA o nivel se o aparelho
             // nao sustentar o ritmo (nunca sobe no meio da corrida).

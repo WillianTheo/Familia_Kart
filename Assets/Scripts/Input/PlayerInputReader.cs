@@ -158,10 +158,12 @@ namespace KartFamilia
                 if (t.phase == TouchPhase.Began && pause.Contains(p)) TouchPausePressed = true;
             }
 
-            // Mouse como reserva (editor/PC, inclusive com tela de toque):
-            // segurar no retangulo. touchCount==0 evita contar o toque de
-            // verdade duas vezes (toque emula mouse no IMGUI/legado).
-            if (Input.touchCount == 0 && Input.GetMouseButton(0))
+            // Mouse sempre (editor/PC e emulacao do toque no Android):
+            // build #10 mostrou que Input.GetTouch pode nao entregar
+            // nada no aparelho, mas o toque chega emulado como mouse.
+            // Segurar e idempotente (mesmo retangulo), entao contar
+            // dedo+mouse juntos nao muda o resultado.
+            if (Input.GetMouseButton(0))
             {
                 Vector2 p = ToHud(Input.mousePosition);
                 if (left.Contains(p)) TouchLeft = true;
