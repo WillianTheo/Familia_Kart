@@ -18,6 +18,7 @@ namespace KartFamilia
         static readonly Dictionary<string, Mesh> ConeCache = new Dictionary<string, Mesh>();
         static readonly Dictionary<string, Material> TexturedCache = new Dictionary<string, Material>();
         static readonly Dictionary<string, Texture2D> TextureCache = new Dictionary<string, Texture2D>();
+        static readonly Dictionary<string, Mesh> RoundedBoxCache = new Dictionary<string, Mesh>();
         static Mesh _sphereMesh;
         static Shader _shader;
         static Material _fontDepthTested; // clone cacheado p/ baloes de fala
@@ -174,6 +175,24 @@ namespace KartFamilia
         }
 
         /// <summary>
+        /// Emissivo SEM cache, para material animado por codigo (luzinhas
+        /// do portal, janelas, globos): pulsar o material em cache
+        /// pulsaria junto qualquer outro objeto com a mesma cor (kart,
+        /// item), entao quem anima ganha material proprio e registra o
+        /// pulso no MaterialAnimator. Um por sistema, nao por objeto.
+        /// </summary>
+        public static Material UniqueEmissive(Color color, float intensity)
+        {
+            var m = new Material(Std);
+            m.color = color;
+            m.SetFloat("_Metallic", 0f);
+            m.SetFloat("_Glossiness", 0.35f);
+            m.EnableKeyword("_EMISSION");
+            m.SetColor("_EmissionColor", color * intensity);
+            return m;
+        }
+
+        /// <summary>
         /// Material transparente padrao (sombra bolha do kart). A cor carrega
         /// o alfa. Receita conservadora do shader Standard embutido.
         /// </summary>
@@ -265,7 +284,16 @@ namespace KartFamilia
         /// <summary>Copa de arvore/arbusto com pontinhos de folha.</summary>
         public static Material CanopyMat(Color color)
         {
-            return Textured(color, LeafTexture(), 0.20f, 2f, 2f);
+            var m = Textured(color, LeafTexture(), 0.20f, 2f, 2f);
+            // Balanco de folhagem sem vertice nem renderer novo: o UV da
+            // textura de folhinhas oscila um fio (amplitude 0.006, periodo
+            // ~11s) em TODAS as copas/cercas vivas daquele verde de uma
+            // vez. Fase derivada da cor: verdes vizinhos nao balancam em
+            // unissono. Registro idempotente (cache devolve o mesmo
+            // material; o animador ignora duplicado).
+            float phase = (color.r * 7.3f + color.g * 13.1f + color.b * 3.7f) % 6.283f;
+            MaterialAnimator.RegisterUvSway(m, 0.006f, 0.55f, phase);
+            return m;
         }
 
         // Hash deterministico 0..1 por celula: variacao estavel entre
@@ -405,6 +433,37 @@ namespace KartFamilia
             tex.filterMode = FilterMode.Bilinear;
             tex.anisoLevel = 4;
             TextureCache["ToalhaXadrez"] = tex;
+            return tex;
+        }
+
+        /// <summary>
+        /// Disco macio com alfa radial (centro cheio, borda zero): aplicado
+        /// num material transparente sobre a tampa de um cilindro achatado,
+        /// vira sombra de nuvem/reflexo sem borda dura de adesivo. Branco:
+        /// a cor e o alfa final vem do material.
+        /// </summary>
+        public static Texture2D SoftDiscTexture()
+        {
+            Texture2D tex;
+            if (TextureCache.TryGetValue("DiscoMacio", out tex) && tex != null)
+                return tex;
+            const int size = 64;
+            tex = new Texture2D(size, size, TextureFormat.ARGB32, false);
+            tex.name = "DiscoMacio";
+            for (int y = 0; y < size; y++)
+                for (int x = 0; x < size; x++)
+                {
+                    float dx = x / (float)(size - 1) * 2f - 1f;
+                    float dy = y / (float)(size - 1) * 2f - 1f;
+                    float dist = Mathf.Sqrt(dx * dx + dy * dy);
+                    float a = Mathf.Clamp01((1f - dist) / 0.55f);
+                    a = a * a * (3f - 2f * a); // smoothstep manual
+                    tex.SetPixel(x, y, new Color(1f, 1f, 1f, a));
+                }
+            tex.Apply();
+            tex.wrapMode = TextureWrapMode.Clamp;
+            tex.filterMode = FilterMode.Bilinear;
+            TextureCache["DiscoMacio"] = tex;
             return tex;
         }
 
@@ -583,6 +642,154 @@ namespace KartFamilia
             return Prim(PrimitiveType.Cube, name, parent, pos, scale, color, euler);
         }
 
+        /// <summary>
+        /// Caixa chanfrada de brinquedo (podio, banco, floreira, placa,
+        /// cerca viva quadrada): quinas cortadas pegam um fio de luz do
+        /// sol em vez da aresta dura de primitiva. O chanfro mira ~0.12m
+        /// no mundo em cada eixo (limitado a 30% do lado), entao banco
+        /// comprido e degrau fino nao viram piramide. Malha unitaria em
+        /// cache por chanfro quantizado; UV/normais no mesmo layout da
+        /// caixa/esfera/cone, entao entra no CombineStatic com eles.
+        /// </summary>
+        public static GameObject RoundedBox(string name, Transform parent,
+            Vector3 pos, Vector3 scale, Color color,
+            Vector3 euler = default(Vector3))
+        {
+            var go = new GameObject(name);
+            go.transform.SetParent(parent, false);
+            go.transform.localPosition = pos;
+            go.transform.localRotation = Quaternion.Euler(euler);
+            go.transform.localScale = scale;
+            go.AddComponent<MeshFilter>().sharedMesh = RoundedBoxMesh(scale);
+            var renderer = go.AddComponent<MeshRenderer>();
+            renderer.sharedMaterial = Mat(color);
+            renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.On;
+            renderer.receiveShadows = true;
+            return go;
+        }
+
+        static float ChamferFor(float size)
+        {
+            // Fracao unitaria do corte: 0.12m no mundo, entre 2% e 30%
+            // do lado (peca fina nao perde a face plana).
+            return Mathf.Clamp(0.12f / Mathf.Max(0.05f, size), 0.004f, 0.30f);
+        }
+
+        static Mesh RoundedBoxMesh(Vector3 scale)
+        {
+            // Quantizacao fina (0,005): peca comprida tem chanfro
+            // unitario minusculo e nao pode arredondar para zero
+            float cx = Mathf.Round(ChamferFor(scale.x) * 200f) / 200f;
+            float cy = Mathf.Round(ChamferFor(scale.y) * 200f) / 200f;
+            float cz = Mathf.Round(ChamferFor(scale.z) * 200f) / 200f;
+            string key = cx + "|" + cy + "|" + cz;
+            Mesh cached;
+            if (RoundedBoxCache.TryGetValue(key, out cached) && cached != null)
+                return cached;
+            var chamfer = new Vector3(cx, cy, cz);
+            var verts = new List<Vector3>();
+            var normals = new List<Vector3>();
+            var uvs = new List<Vector2>();
+            var tris = new List<int>();
+            // 6 faces planas, 12 quinas chanfradas, 8 cantos triangulares.
+            // A orientacao de cada face e decidida pelo sinal do produto
+            // escalar normal x centroide (solido convexo centrado na
+            // origem): impossivel montar face virada para dentro.
+            for (int axis = 0; axis < 3; axis++)
+                for (int sign = -1; sign <= 1; sign += 2)
+                {
+                    int u = (axis + 1) % 3;
+                    int v = (axis + 2) % 3;
+                    var quad = new Vector3[4];
+                    int idx = 0;
+                    for (int su = -1; su <= 1; su += 2)
+                        for (int sv = -1; sv <= 1; sv += 2)
+                        {
+                            var pt = Vector3.zero;
+                            pt[axis] = sign * 0.5f;
+                            pt[u] = su * (0.5f - chamfer[u]);
+                            pt[v] = sv * (0.5f - chamfer[v]);
+                            quad[idx++] = pt;
+                        }
+                    // ordem (u-,v-)(u-,v+)(u+,v+)(u+,v-) ao redor da face
+                    AddChamferFace(verts, normals, uvs, tris,
+                        new[] { quad[0], quad[1], quad[3], quad[2] }, u, v);
+                }
+            for (int a = 0; a < 3; a++)
+                for (int b = a + 1; b < 3; b++)
+                {
+                    int t = 3 - a - b; // eixo ao longo da quina
+                    for (int sa = -1; sa <= 1; sa += 2)
+                        for (int sb = -1; sb <= 1; sb += 2)
+                        {
+                            var quad = new Vector3[4];
+                            int idx = 0;
+                            for (int st = -1; st <= 1; st += 2)
+                            {
+                                var pa = Vector3.zero;
+                                pa[a] = sa * 0.5f;
+                                pa[b] = sb * (0.5f - chamfer[b]);
+                                pa[t] = st * (0.5f - chamfer[t]);
+                                quad[idx++] = pa;
+                                var pb = Vector3.zero;
+                                pb[a] = sa * (0.5f - chamfer[a]);
+                                pb[b] = sb * 0.5f;
+                                pb[t] = st * (0.5f - chamfer[t]);
+                                quad[idx++] = pb;
+                            }
+                            AddChamferFace(verts, normals, uvs, tris,
+                                new[] { quad[0], quad[2], quad[3], quad[1] }, t, a);
+                        }
+                }
+            for (int sx = -1; sx <= 1; sx += 2)
+                for (int sy = -1; sy <= 1; sy += 2)
+                    for (int sz = -1; sz <= 1; sz += 2)
+                    {
+                        var tri = new[]
+                        {
+                            new Vector3(sx * 0.5f, sy * (0.5f - cy), sz * (0.5f - cz)),
+                            new Vector3(sx * (0.5f - cx), sy * 0.5f, sz * (0.5f - cz)),
+                            new Vector3(sx * (0.5f - cx), sy * (0.5f - cy), sz * 0.5f),
+                        };
+                        AddChamferFace(verts, normals, uvs, tris, tri, 0, 1);
+                    }
+            var mesh = new Mesh();
+            mesh.SetVertices(verts);
+            mesh.SetNormals(normals);
+            mesh.SetUVs(0, uvs);
+            mesh.SetTriangles(tris, 0);
+            mesh.RecalculateBounds();
+            RoundedBoxCache[key] = mesh;
+            return mesh;
+        }
+
+        static void AddChamferFace(List<Vector3> verts, List<Vector3> normals,
+            List<Vector2> uvs, List<int> tris, Vector3[] points,
+            int uvAxisU, int uvAxisV)
+        {
+            Vector3 normal = Vector3.Cross(points[1] - points[0],
+                points[2] - points[1]);
+            Vector3 centroid = Vector3.zero;
+            foreach (var pt in points) centroid += pt;
+            centroid /= points.Length;
+            if (Vector3.Dot(normal, centroid) < 0f)
+                System.Array.Reverse(points);
+            normal = Vector3.Cross(points[1] - points[0],
+                points[2] - points[1]).normalized;
+            int baseIdx = verts.Count;
+            foreach (var pt in points)
+            {
+                verts.Add(pt);
+                normals.Add(normal);
+                uvs.Add(new Vector2(pt[uvAxisU] + 0.5f, pt[uvAxisV] + 0.5f));
+            }
+            tris.Add(baseIdx); tris.Add(baseIdx + 1); tris.Add(baseIdx + 2);
+            if (points.Length == 4)
+            {
+                tris.Add(baseIdx); tris.Add(baseIdx + 2); tris.Add(baseIdx + 3);
+            }
+        }
+
         public static GameObject Sphere(string name, Transform parent, Vector3 pos, Vector3 scale, Color color)
         {
             var go = new GameObject(name);
@@ -725,6 +932,131 @@ namespace KartFamilia
             renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.On;
             renderer.receiveShadows = true;
             return go;
+        }
+    }
+
+    /// <summary>
+    /// Animacao de materiais compartilhados num Update so, sem alocacao
+    /// por frame: pulso emissivo (luzinhas do portal, globos, janelas),
+    /// rolagem de UV + brilho da agua do laguinho e balanco de UV das
+    /// copas. Cada sistema registra o SEU material (unico ou de cache
+    /// exclusivo dele); nada aqui toca material de kart/item. Registro
+    /// duplicado do mesmo material+tipo e ignorado, entao remontar a
+    /// pista nao empilha entradas.
+    /// </summary>
+    public class MaterialAnimator : MonoBehaviour
+    {
+        const int KindEmissive = 0;
+        const int KindWater = 1;
+        const int KindUvSway = 2;
+
+        class Entry
+        {
+            public Material Mat;
+            public int Kind;
+            public Color BaseColor;
+            public float BaseIntensity;
+            public float Amplitude;
+            public float Speed;
+            public float Phase;
+            public Vector2 Scroll;
+            public float BaseGloss;
+        }
+
+        static readonly List<Entry> Entries = new List<Entry>();
+        static MaterialAnimator _instance;
+
+        static void EnsureInstance()
+        {
+            if (_instance != null) return;
+            var go = new GameObject("AnimadorMateriais");
+            _instance = go.AddComponent<MaterialAnimator>();
+            Object.DontDestroyOnLoad(go);
+        }
+
+        static void Register(Entry entry)
+        {
+            if (entry.Mat == null) return;
+            foreach (var existing in Entries)
+                if (existing.Mat == entry.Mat && existing.Kind == entry.Kind)
+                    return;
+            Entries.Add(entry);
+            EnsureInstance();
+        }
+
+        /// <summary>Pulso quente gentil: amplitude e fracao da intensidade.</summary>
+        public static void RegisterEmissivePulse(Material mat, Color color,
+            float intensity, float amplitude, float speed, float phase)
+        {
+            Register(new Entry
+            {
+                Mat = mat, Kind = KindEmissive, BaseColor = color,
+                BaseIntensity = intensity, Amplitude = amplitude,
+                Speed = speed, Phase = phase,
+            });
+        }
+
+        /// <summary>Agua: UV rola devagar e o gloss respira (faisca do sol).</summary>
+        public static void RegisterWater(Material mat, Vector2 scrollPerSecond,
+            float baseGloss, float glossAmplitude, float speed)
+        {
+            Register(new Entry
+            {
+                Mat = mat, Kind = KindWater, Scroll = scrollPerSecond,
+                BaseGloss = baseGloss, Amplitude = glossAmplitude,
+                Speed = speed,
+            });
+        }
+
+        /// <summary>Balanco de folhagem: offset de UV oscilando um fio.</summary>
+        public static void RegisterUvSway(Material mat, float amplitude,
+            float speed, float phase)
+        {
+            Register(new Entry
+            {
+                Mat = mat, Kind = KindUvSway, Amplitude = amplitude,
+                Speed = speed, Phase = phase,
+            });
+        }
+
+        void Update()
+        {
+            float t = Time.time;
+            for (int i = Entries.Count - 1; i >= 0; i--)
+            {
+                var e = Entries[i];
+                if (e.Mat == null)
+                {
+                    Entries.RemoveAt(i);
+                    continue;
+                }
+                if (e.Kind == KindEmissive)
+                {
+                    // Dois senos desencontrados: brilho de lampada de
+                    // verdade, nao metronomo. Amplitude contida pelo
+                    // chamador (dia claro: aceso, nunca neon piscante).
+                    float wave = Mathf.Sin(t * e.Speed + e.Phase) * 0.7f
+                        + Mathf.Sin(t * e.Speed * 2.7f + e.Phase * 1.7f) * 0.3f;
+                    float k = 1f + wave * e.Amplitude;
+                    e.Mat.SetColor("_EmissionColor",
+                        e.BaseColor * (e.BaseIntensity * k));
+                }
+                else if (e.Kind == KindWater)
+                {
+                    e.Mat.mainTextureOffset = new Vector2(
+                        Mathf.Repeat(t * e.Scroll.x, 1f),
+                        Mathf.Repeat(t * e.Scroll.y, 1f));
+                    e.Mat.SetFloat("_Glossiness", e.BaseGloss
+                        + Mathf.Sin(t * e.Speed) * e.Amplitude);
+                }
+                else
+                {
+                    e.Mat.mainTextureOffset = new Vector2(
+                        Mathf.Sin(t * e.Speed + e.Phase) * e.Amplitude,
+                        Mathf.Cos(t * e.Speed * 0.83f + e.Phase)
+                            * e.Amplitude * 0.6f);
+                }
+            }
         }
     }
 }

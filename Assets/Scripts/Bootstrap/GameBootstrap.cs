@@ -112,6 +112,10 @@ namespace KartFamilia
             _started = true;
 
             TryStage("qualidade", ApplyAdaptiveQuality);
+            // Governador de qualidade: so ABAIXA o nivel se o aparelho
+            // nao sustentar o ritmo (nunca sobe no meio da corrida).
+            TryStage("governador", () =>
+                gameObject.AddComponent<QualityGovernor>());
 
             var track = new TrackSpline();
             TryStage("pista", () =>
@@ -193,36 +197,50 @@ namespace KartFamilia
                 + _bootErrors, style);
         }
 
+        // true se o aparelho e celular (definido em ApplyAdaptiveQuality;
+        // o QualityGovernor le daqui para saber a escada de niveis).
+        internal static bool MobileQuality;
+
         /// <summary>
-        /// Qualidade adaptativa: Android/celular com sombras leves e resolucao
-        /// controlada; PC com tudo no alto. Ajusta tambem pelo desempenho inicial.
+        /// Qualidade inicial. Sem QualitySettings.asset no repo, tudo e
+        /// definido aqui em runtime (a etapa ja roda isolada em TryStage:
+        /// se algo falhar, o erro aparece no aviso e o jogo monta igual).
+        /// Comeca no nivel 0 (o mais bonito) e o QualityGovernor desce a
+        /// escada sozinho se o aparelho nao aguentar: comecar bonito e
+        /// descer e melhor que comecar feio num aparelho forte.
         /// </summary>
         static void ApplyAdaptiveQuality()
         {
             bool mobile = Application.isMobilePlatform
                 || Application.platform == RuntimePlatform.Android
                 || Application.platform == RuntimePlatform.IPhonePlayer;
+            MobileQuality = mobile;
             QualitySettings.vSyncCount = mobile ? 0 : 1;
             Application.targetFrameRate = mobile ? 60 : -1;
-            // AA leve no celular: bordas macias fazem parte do visual de brinquedo
-            QualitySettings.antiAliasing = mobile ? 2 : 4;
-            QualitySettings.shadows = ShadowQuality.All;
-            QualitySettings.shadowResolution = mobile ? ShadowResolution.Medium : ShadowResolution.High;
-            // Distancia de sombra enxuta: a camera de perseguicao enxerga
-            // bem menos que isso, e o mapa de sombra fica mais nitido
-            // justamente onde o jogador olha (kart, largada, arvores perto)
-            QualitySettings.shadowDistance = mobile ? 85f : 180f;
-            QualitySettings.shadowNearPlaneOffset = 2f;
-            QualitySettings.shadowCascades = mobile ? 2 : 4;
+            // Uma unica luz direcional na cena inteira (sol; o reserva se
+            // apaga): pixelLightCount baixo nao muda um pixel e corta o
+            // custo de luzes extras que nao existem.
+            QualitySettings.pixelLightCount = mobile ? 1 : 2;
+            QualitySettings.lodBias = mobile ? 1.0f : 1.4f;
+            QualitySettings.maximumLODLevel = 0;
+            // Sem limite de mipmap: as texturas procedurais sao pequenas
+            // (<=256px) e o quadriculado/grama precisam da resolucao cheia
+            // de perto; quem protege o desempenho e o teto de resolucao.
+            QualitySettings.globalTextureMipmapLimit = 0;
+            // Anisotropia forcada: a pista e vista em angulo rasante o
+            // tempo todo, e sem ela o asfalto/grama vira sopa a 20m.
+            // Teto de 8x (minimo 2x) segura o custo de amostragem.
+            QualitySettings.anisotropicFiltering = AnisotropicFiltering.ForceEnable;
+            Texture.SetGlobalAnisotropicFilteringLimits(2, 8);
+            // Sem sistema de particulas e sem sondas de reflexao na cena:
+            // nao pagar por nenhum dos dois.
+            QualitySettings.softParticles = false;
+            QualitySettings.realtimeReflectionProbes = false;
+            QualitySettings.streamingMipmapsActive = false;
             // StableFit: sombra nao "nada" enquanto a camera se move
             QualitySettings.shadowProjection = ShadowProjection.StableFit;
-            QualitySettings.pixelLightCount = mobile ? 1 : 4;
-            QualitySettings.lodBias = mobile ? 0.8f : 1.4f;
-            QualitySettings.maximumLODLevel = 0;
-            // Texturas do chao/quadriculado legiveis em angulo rasante
-            QualitySettings.anisotropicFiltering = AnisotropicFiltering.Enable;
-            // Sem sondas de reflexao na cena: nao pagar por elas
-            QualitySettings.realtimeReflectionProbes = false;
+            QualitySettings.shadowNearPlaneOffset = 2f;
+            ApplyQualityTier(0);
             if (mobile)
             {
                 // Limita a resolucao de renderizacao em telas muito densas.
@@ -239,6 +257,141 @@ namespace KartFamilia
                 Screen.autorotateToPortrait = false;
                 Screen.autorotateToPortraitUpsideDown = false;
                 Screen.orientation = ScreenOrientation.AutoRotation;
+            }
+        }
+
+        /// <summary>
+        /// Escada de qualidade (0 = mais bonito). So o QualityGovernor
+        /// desce; nada sobe de volta durante a sessao, para o visual nao
+        /// ficar oscilando no meio da corrida. Ordem dos cortes: primeiro
+        /// o MSAA (custo de banda em tela cheia), depois resolucao/
+        /// distancia da sombra, por ultimo sombra dura.
+        /// Nivel 0 no celular: MSAA 4x + sombra High a 90m/2 cascatas.
+        /// A cena e low-poly, forward, com resolucao teto de 1920 e um
+        /// punhado de transparentes; em GPU tile-based o MSAA 4x sai
+        /// barato e e o que mais vende o brinquedo (aresta macia em
+        /// tudo). Se o aparelho for fraco, o governador desce em
+        /// segundos, ainda no menu/largada.
+        /// </summary>
+        internal static void ApplyQualityTier(int tier)
+        {
+            bool mobile = MobileQuality;
+            switch (tier)
+            {
+                case 0:
+                    QualitySettings.antiAliasing = 4;
+                    QualitySettings.shadows = ShadowQuality.All;
+                    QualitySettings.shadowResolution = ShadowResolution.High;
+                    QualitySettings.shadowDistance = mobile ? 90f : 180f;
+                    QualitySettings.shadowCascades = mobile ? 2 : 4;
+                    break;
+                case 1:
+                    QualitySettings.antiAliasing = 2;
+                    QualitySettings.shadows = ShadowQuality.All;
+                    QualitySettings.shadowResolution = ShadowResolution.High;
+                    QualitySettings.shadowDistance = mobile ? 90f : 150f;
+                    QualitySettings.shadowCascades = mobile ? 2 : 4;
+                    break;
+                case 2:
+                    QualitySettings.antiAliasing = 2;
+                    QualitySettings.shadows = ShadowQuality.All;
+                    QualitySettings.shadowResolution = ShadowResolution.Medium;
+                    QualitySettings.shadowDistance = mobile ? 75f : 110f;
+                    QualitySettings.shadowCascades = 2;
+                    break;
+                case 3:
+                    QualitySettings.antiAliasing = 0;
+                    QualitySettings.shadows = ShadowQuality.All;
+                    QualitySettings.shadowResolution = ShadowResolution.Medium;
+                    QualitySettings.shadowDistance = mobile ? 60f : 85f;
+                    QualitySettings.shadowCascades = 2;
+                    break;
+                default:
+                    QualitySettings.antiAliasing = 0;
+                    QualitySettings.shadows = ShadowQuality.HardOnly;
+                    QualitySettings.shadowResolution = ShadowResolution.Low;
+                    QualitySettings.shadowDistance = mobile ? 45f : 60f;
+                    QualitySettings.shadowCascades = 1;
+                    break;
+            }
+        }
+    }
+
+    /// <summary>
+    /// Governador de qualidade por FPS: mede o tempo medio de frame em
+    /// janelas de 1,5s (depois de 1,5s de aquecimento do boot) e desce
+    /// um nivel da escada do GameBootstrap quando o aparelho nao
+    /// sustenta ~49fps. Histerese: janela ruim isolada (engasgo de
+    /// carregamento, notificacao) nao derruba a qualidade; sao duas
+    /// janelas ruins seguidas, ou uma muito ruim (abaixo de ~38fps),
+    /// com 3s de respiro entre descidas para medir o efeito da anterior.
+    /// Nunca sobe de nivel: visual estavel vale mais que recuperar um
+    /// degrau e oscilar. Sem alocacao por frame.
+    /// </summary>
+    public class QualityGovernor : MonoBehaviour
+    {
+        const int MaxTier = 4;
+        const float WarmupSeconds = 1.5f;
+        const float WindowSeconds = 1.5f;
+        const float BadFrameMs = 20.5f;    // abaixo de ~49fps sustentado
+        const float SevereFrameMs = 26f;   // abaixo de ~38fps: desce ja
+        const float CooldownSeconds = 3f;
+
+        int _tier;
+        float _elapsed;
+        float _windowTime;
+        float _windowFrameMs;
+        int _windowFrames;
+        int _badWindows;
+        float _cooldown;
+
+        void Update()
+        {
+            if (_tier >= MaxTier) return;
+            float dt = Time.unscaledDeltaTime;
+            if (dt <= 0f || dt > 0.25f) return; // pausa/engasgo isolado
+            _elapsed += dt;
+            if (_elapsed < WarmupSeconds) return;
+            if (_cooldown > 0f)
+            {
+                _cooldown -= dt;
+                return;
+            }
+            _windowTime += dt;
+            _windowFrameMs += dt * 1000f;
+            _windowFrames++;
+            if (_windowTime < WindowSeconds) return;
+            float avgMs = _windowFrameMs / Mathf.Max(1, _windowFrames);
+            _windowTime = 0f;
+            _windowFrameMs = 0f;
+            _windowFrames = 0;
+            if (avgMs > SevereFrameMs) _badWindows = 2;
+            else if (avgMs > BadFrameMs) _badWindows++;
+            else _badWindows = 0;
+            if (_badWindows < 2) return;
+            // O ultimo degrau (sombra dura/baixa) e perda visual grande:
+            // so desce para ele com engasgo severo, nao com lentidao
+            // moderada (que pode ser so a taxa da tela).
+            if (_tier == MaxTier - 1 && avgMs <= SevereFrameMs)
+            {
+                _badWindows = 0;
+                return;
+            }
+            _badWindows = 0;
+            _tier++;
+            _cooldown = CooldownSeconds;
+            try
+            {
+                GameBootstrap.ApplyQualityTier(_tier);
+                Debug.Log("[qualidade] nivel " + _tier
+                    + " (frame medio " + avgMs.ToString("0.0") + "ms)");
+            }
+            catch (System.Exception e)
+            {
+                // Qualidade e enfeite: se o aparelho recusar o ajuste,
+                // segue no nivel atual e para de tentar.
+                Debug.LogException(e);
+                _tier = MaxTier;
             }
         }
     }
