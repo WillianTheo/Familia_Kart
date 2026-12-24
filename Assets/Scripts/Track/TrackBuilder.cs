@@ -82,14 +82,18 @@ namespace KartFamilia
             BuildRibbon(track, root, 0f, TrackSpline.HalfWidth + 2.0f, 0.005f,
                 new Color(0.90f, 0.80f, 0.58f), -1, 6, SpeckleTexture(31, 0.90f, 1.06f));
             // Bordas vermelho/branco
-            BuildRibbon(track, root, 0f, TrackSpline.HalfWidth + 1.1f, 0.015f, CurbRed, 0, 4);
-            BuildRibbon(track, root, 0f, TrackSpline.HalfWidth + 1.1f, 0.015f, CurbWhite, 1, 4);
+            BuildRibbon(track, root, 0f, TrackSpline.HalfWidth + 1.1f, 0.015f, CurbRed, 0, 4,
+                SpeckleTexture(23, 0.93f, 1.05f));
+            BuildRibbon(track, root, 0f, TrackSpline.HalfWidth + 1.1f, 0.015f, CurbWhite, 1, 4,
+                SpeckleTexture(29, 0.95f, 1.03f));
             // Asfalto azul-acinzentado macio, com grao fino de verdade
             BuildRibbon(track, root, 0f, TrackSpline.HalfWidth, 0.03f, Asphalt, -1, 6,
                 SpeckleTexture(17, 0.86f, 1.10f));
             // Linhas brancas das bordas do asfalto
-            BuildRibbon(track, root, -(TrackSpline.HalfWidth - 0.45f), 0.22f, 0.045f, CurbWhite, -1, 6);
-            BuildRibbon(track, root, TrackSpline.HalfWidth - 0.45f, 0.22f, 0.045f, CurbWhite, -1, 6);
+            BuildRibbon(track, root, -(TrackSpline.HalfWidth - 0.45f), 0.22f, 0.045f, CurbWhite, -1, 6,
+                SpeckleTexture(29, 0.95f, 1.03f));
+            BuildRibbon(track, root, TrackSpline.HalfWidth - 0.45f, 0.22f, 0.045f, CurbWhite, -1, 6,
+                SpeckleTexture(29, 0.95f, 1.03f));
             BuildCenterDashes(track, root);
             BuildRumbleStrips(track, root);
             BuildStartLine(track, root);
@@ -120,7 +124,16 @@ namespace KartFamilia
                     // Fio de grama: risquinho vertical de 3px, tom vizinho
                     if ((x * 31 + y * 17) % 89 == 0)
                         c = Color.Lerp(c, new Color(0.18f, 0.50f, 0.22f), 0.55f);
-                    tex.SetPixel(x, y, c);
+                    // Ruido fractal em duas escalas: manchas de capim
+                    // mais seco/verde quebram o xadrez perfeito de
+                    // maquete sem perder o desenho do corte.
+                    float fbm = Visuals.Fbm(x / 256f, y / 256f, 3, 4, 7);
+                    float dry = Visuals.Fbm(x / 256f, y / 256f, 2, 3, 19);
+                    c = Color.Lerp(c, new Color(0.55f, 0.78f, 0.32f),
+                        Mathf.Clamp01((dry - 0.58f) * 1.6f) * 0.35f);
+                    float shade = 0.92f + fbm * 0.16f;
+                    tex.SetPixel(x, y, new Color(c.r * shade, c.g * shade,
+                        c.b * shade));
                 }
             tex.Apply();
             tex.wrapMode = TextureWrapMode.Repeat;
@@ -130,6 +143,12 @@ namespace KartFamilia
             mat.mainTexture = tex;
             mat.mainTextureScale = new Vector2(46f, 46f);
             mat.SetFloat("_Glossiness", 0.08f);
+            // Relevo macio de capim + rugosidade variada: a grama
+            // fosca pega micro-sombra do sol em vez de chapa verde.
+            Visuals.ApplySurfaceMaps(mat,
+                Visuals.NoiseNormalTexture("GramaNormal", 256, 7, 24, 4, 6f),
+                0.45f, 0f, 0.08f, 0.60f, "Grama");
+            mat.SetTextureScale("_BumpMap", new Vector2(46f, 46f));
             var ground = GameObject.CreatePrimitive(PrimitiveType.Plane);
             ground.name = "Grama";
             Object.Destroy(ground.GetComponent<Collider>());
@@ -147,23 +166,46 @@ namespace KartFamilia
         /// </summary>
         // Textura de grao procedural (quase branca: a cor vem do material).
         // Quebra a superficie chapada de plastico sem custo de renderer.
+        static readonly System.Collections.Generic.Dictionary<string, Texture2D>
+            SpeckleCache = new System.Collections.Generic.Dictionary<string, Texture2D>();
+
         static Texture2D SpeckleTexture(int seed, float dark, float light)
         {
-            var tex = new Texture2D(128, 128);
+            // Ruido fractal multi-oitava (manchas grandes + grao fino)
+            // com pedrinhas claras raras: asfalto/terra de maquete com
+            // variacao de verdade, nao chuvisco uniforme. Periodico:
+            // repete ao longo da pista sem costura nem padrao obvio.
+            string key = seed + "|" + dark + "|" + light;
+            Texture2D cached;
+            if (SpeckleCache.TryGetValue(key, out cached) && cached != null)
+                return cached;
+            var tex = new Texture2D(256, 256);
+            tex.name = "Grao" + seed;
             var rng = new System.Random(seed);
-            for (int y = 0; y < 128; y++)
-                for (int x = 0; x < 128; x++)
+            for (int y = 0; y < 256; y++)
+                for (int x = 0; x < 256; x++)
                 {
-                    float n = (float)rng.NextDouble();
-                    float v = n > 0.94f ? light : n < 0.10f ? dark
-                        : 0.97f + (float)rng.NextDouble() * 0.05f;
+                    float n = Visuals.Fbm(x / 256f, y / 256f, 4, 5, seed);
+                    float v = Mathf.Lerp(dark, light, n);
+                    double r = rng.NextDouble();
+                    if (r > 0.985) v = light * 1.06f;      // pedrinha clara
+                    else if (r < 0.012) v = dark * 0.94f;  // grao escuro
                     tex.SetPixel(x, y, new Color(v, v, v));
                 }
             tex.Apply();
             tex.wrapMode = TextureWrapMode.Repeat;
             tex.filterMode = FilterMode.Bilinear;
             tex.anisoLevel = 8;
+            SpeckleCache[key] = tex;
             return tex;
+        }
+
+        // Normal companheiro do grao: mesma semente/fractal, entao o
+        // relevo casa com as manchas do albedo (asfalto e terra).
+        static Texture2D SpeckleNormal(int seed)
+        {
+            return Visuals.NoiseNormalTexture("GraoNormal" + seed, 256,
+                seed, 4, 5, 9f);
         }
 
         static void BuildRibbon(TrackSpline track, Transform root, float centerOffset,
@@ -201,13 +243,27 @@ namespace KartFamilia
             mesh.SetUVs(0, uvs);
             mesh.SetTriangles(tris, 0);
             mesh.RecalculateNormals();
+            mesh.RecalculateTangents();
             var go = new GameObject(parity >= 0 ? "Bordas" : "Pista");
             go.transform.SetParent(root, false);
             go.AddComponent<MeshFilter>().sharedMesh = mesh;
             var mat = new Material(Visuals.StdShader);
             mat.color = color;
-            if (tex != null) mat.mainTexture = tex;
-            mat.SetFloat("_Glossiness", tex != null ? 0.18f : 0.28f);
+            if (tex != null)
+            {
+                mat.mainTexture = tex;
+                // Asfalto/terra/borda pintada: relevo do grao +
+                // rugosidade variada (fosco onde desgastou, fio de
+                // brilho onde o pneu poliu). Semente lida do nome da
+                // textura de grao para o normal casar com o albedo.
+                int seed = 17;
+                if (tex.name.StartsWith("Grao"))
+                    int.TryParse(tex.name.Substring(4), out seed);
+                float gloss = seed == 17 ? 0.16f : seed == 31 ? 0.10f : 0.30f;
+                Visuals.ApplySurfaceMaps(mat, SpeckleNormal(seed), 0.55f,
+                    0f, gloss, 0.65f, "Pista" + seed);
+            }
+            else mat.SetFloat("_Glossiness", 0.28f);
             var renderer = go.AddComponent<MeshRenderer>();
             renderer.sharedMaterial = mat;
             renderer.receiveShadows = true;
@@ -591,6 +647,8 @@ namespace KartFamilia
                 flag.transform.rotation = Quaternion.LookRotation(tan, Vector3.up)
                     * Quaternion.Euler(180f, 0f, 0f);
                 flag.transform.localScale = new Vector3(1f, 1f, 0.25f);
+                flag.GetComponent<MeshRenderer>().sharedMaterial =
+                    Visuals.Translucent(flagColors[i % flagColors.Length]);
                 portalFlags.Add(flag);
             }
             Visuals.CombineStatic(root, "BandeirinhasPortal", portalFlags, false, true);
@@ -755,6 +813,8 @@ namespace KartFamilia
                     0.42f, 0.95f, flagColors[i % flagColors.Length], 4);
                 flag.transform.localRotation = Quaternion.Euler(180f, 0f, 0f);
                 flag.transform.localScale = new Vector3(0.25f, 1f, 1f);
+                flag.GetComponent<MeshRenderer>().sharedMaterial =
+                    Visuals.Translucent(flagColors[i % flagColors.Length]);
                 standFlags.Add(flag);
             }
             Visuals.CombineStatic(root, "PostesArquibancada", standPosts, true, true);
@@ -887,6 +947,8 @@ namespace KartFamilia
                     flag.transform.rotation = Quaternion.LookRotation(tan, Vector3.up)
                         * Quaternion.Euler(180f, 0f, 0f);
                     flag.transform.localScale = new Vector3(1f, 1f, 0.25f);
+                    flag.GetComponent<MeshRenderer>().sharedMaterial =
+                        Visuals.Translucent(flagColors[i % flagColors.Length]);
                     buntingFlags.Add(flag);
                 }
                 CordBetween(root, prev, to, 0.035f,
@@ -941,8 +1003,11 @@ namespace KartFamilia
         {
             var stack = TrackGroup(track, root, "PilhaPneus", d, lat);
             var dark = Ink;
-            bodies.Add(Visuals.Cylinder("Pneus", stack, Vector3.up * 0.78f,
-                new Vector3(1.65f, 0.78f, 1.65f), dark));
+            var tireBody = Visuals.Cylinder("Pneus", stack, Vector3.up * 0.78f,
+                new Vector3(1.65f, 0.78f, 1.65f), dark);
+            tireBody.GetComponent<MeshRenderer>().sharedMaterial =
+                Visuals.Rubber(dark);
+            bodies.Add(tireBody);
             trim.Add(Visuals.Cylinder("FaixaPneu", stack, Vector3.up * 0.55f,
                 new Vector3(1.72f, 0.13f, 1.72f), CurbWhite));
             trim.Add(Visuals.Cylinder("FaixaPneu", stack, Vector3.up * 1.18f,
@@ -1340,6 +1405,9 @@ namespace KartFamilia
             pond.transform.rotation = Quaternion.Euler(0f, 18f, 0f);
             var rim = Visuals.Cylinder("AreiaLago", pond.transform, Vector3.up * 0.07f,
                 new Vector3(25f, 0.07f, 17f), new Color(0.93f, 0.85f, 0.64f));
+            rim.GetComponent<MeshRenderer>().sharedMaterial = Visuals.Textured(
+                new Color(0.93f, 0.85f, 0.64f), SpeckleTexture(31, 0.90f, 1.06f),
+                0.10f, 8f, 8f, SpeckleNormal(31), 0.40f, 0.60f);
             Visuals.NoShadow(rim);
             var water = Visuals.Cylinder("AguaLago", pond.transform, Vector3.up * 0.14f,
                 new Vector3(22f, 0.08f, 14.5f), new Color(0.22f, 0.60f, 0.92f));
@@ -1351,13 +1419,21 @@ namespace KartFamilia
             waterMat.mainTextureScale = new Vector2(6f, 6f);
             waterMat.SetFloat("_Glossiness", 0.92f);
             waterMat.SetFloat("_Metallic", 0.05f);
+            // Ondulacao em normal map (rola noutra direcao no
+            // MaterialAnimator) + rugosidade variada: a faisca do sol
+            // quebra em cintilacao em vez de espelho chapado.
+            Visuals.ApplySurfaceMaps(waterMat,
+                Visuals.NoiseNormalTexture("AguaNormal", 256, 41, 6, 4, 10f),
+                0.65f, 0.05f, 0.92f, 0.25f, "AguaLago");
+            waterMat.SetTextureScale("_BumpMap", new Vector2(6f, 6f));
             water.GetComponent<MeshRenderer>().sharedMaterial = waterMat;
             Visuals.NoShadow(water);
             // Agua viva: o grao rola devagar na diagonal e o gloss
             // respira, entao o sol faisca andando pela superficie.
             // Um material animado, zero renderer novo.
+            // Gloss do animador e multiplicador do mapa (base 1.0)
             MaterialAnimator.RegisterWater(waterMat,
-                new Vector2(0.011f, 0.007f), 0.92f, 0.05f, 0.9f);
+                new Vector2(0.011f, 0.007f), 1.0f, 0.06f, 0.9f);
             var shine = Visuals.Cylinder("BrilhoLago", pond.transform,
                 new Vector3(-2.5f, 0.20f, 1.5f),
                 new Vector3(13f, 0.04f, 8f), new Color(0.55f, 0.85f, 0.98f));

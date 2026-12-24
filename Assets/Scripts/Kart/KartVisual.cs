@@ -335,7 +335,7 @@ namespace KartFamilia
                     else if (CellHash(x, y, 17) > 0.96f) v = 0.94f;
                     return v;
                 });
-            return Visuals.Textured(color, _flakeTex, gloss, 3f, 3f);
+            return Visuals.Textured(color, _flakeTex, gloss, 3f, 3f, null, 0f, 0.20f);
         }
 
         // Tecido: trama xadrez fininha, fosca (camiseta, gorro, calca)
@@ -344,7 +344,10 @@ namespace KartFamilia
             if (_weaveTex == null)
                 _weaveTex = MakeShadeTexture("TramaTecido", (x, y) =>
                     ((x / 4 + y / 4) % 2 == 0) ? 1.0f : 0.93f);
-            return Visuals.Textured(color, _weaveTex, 0.16f, 4f, 4f);
+            return Visuals.Textured(color, _weaveTex, 0.16f, 4f, 4f,
+                Visuals.NormalTexture("TramaNormal", 64, (x, y) =>
+                    ((x / 4 + y / 4) % 2 == 0) ? 1f : 0.55f, 1.2f),
+                0.35f, 0.50f);
         }
 
         // Cabelo: fios verticais ondulados + brilho intermediario
@@ -359,7 +362,7 @@ namespace KartFamilia
                     return 0.96f + wave * 0.045f
                         + CellHash(x / 4, y / 8, 29) * 0.03f;
                 });
-            return Visuals.Textured(color, _strandTex, 0.46f, 3f, 1f);
+            return Visuals.Textured(color, _strandTex, 0.46f, 3f, 1f, null, 0f, 0.35f);
         }
 
         // Pelagem: risquinhos curtos desencontrados, bem fosca. A cor
@@ -375,7 +378,7 @@ namespace KartFamilia
                     if (lx == 0) v *= 0.93f;
                     return v;
                 });
-            return Visuals.Textured(color, _furTex, 0.18f, 3f, 2f);
+            return Visuals.Textured(color, _furTex, 0.18f, 3f, 2f, null, 0f, 0.45f);
         }
 
         static GameObject WithMat(GameObject go, Material material)
@@ -672,7 +675,7 @@ namespace KartFamilia
                     new Vector3(0.41f, 0.10f, 0.41f),
                     new Color(0.79f, 0.81f, 0.85f), new Vector3(90f, 0f, 0f)));
                 rim.GetComponent<MeshRenderer>().sharedMaterial =
-                    Visuals.Glossy(new Color(0.79f, 0.81f, 0.85f));
+                    Visuals.Chrome(new Color(0.79f, 0.81f, 0.85f));
                 Visuals.NoShadow(rim, true);
                 var headlight = KT(Visuals.Sphere("Farol", transform,
                     new Vector3(s * 0.42f, 0.54f, 1.62f),
@@ -692,7 +695,7 @@ namespace KartFamilia
                     new Vector3(0.20f, 0.34f, 0.20f),
                     new Color(0.79f, 0.81f, 0.85f), new Vector3(90f, 0f, 0f)));
                 exhaust.GetComponent<MeshRenderer>().sharedMaterial =
-                    Visuals.Glossy(new Color(0.79f, 0.81f, 0.85f));
+                    Visuals.Chrome(new Color(0.79f, 0.81f, 0.85f));
                 var exhaustMouth = KT(Visuals.Cylinder("BocaEscapamento", transform,
                     new Vector3(s * 0.36f, 0.36f, -1.69f),
                     new Vector3(0.14f, 0.03f, 0.14f), dark, new Vector3(90f, 0f, 0f)));
@@ -749,6 +752,10 @@ namespace KartFamilia
                 float side = positions[i].x < 0f ? -1f : 1f;
                 var wheel = Visuals.Cylinder("Roda", pivot.transform, Vector3.zero,
                     new Vector3(r * 2f, 0.30f, r * 2f), dark, new Vector3(0f, 0f, 90f));
+                // Borracha fosca com sulco em normal map (anti-plastico:
+                // pneu nao brilha como a carroceria)
+                wheel.GetComponent<MeshRenderer>().sharedMaterial =
+                    Visuals.Rubber(dark);
                 // Faixa branca, calota na cor do kart, tampinha central e
                 // um pontinho creme fora do centro: sem o pontinho a roda
                 // girava invisivel (tudo era simetrico em volta do eixo).
@@ -953,7 +960,7 @@ namespace KartFamilia
                         new Vector3(24f, 0f, 0f)));
                     KT(Visuals.WithMaterial(Visuals.Sphere("GuizoBico",
                         transform, new Vector3(0f, 0.78f, 1.52f),
-                        Vector3.one * 0.30f, gold), Visuals.Glossy(gold)));
+                        Vector3.one * 0.30f, gold), Visuals.Chrome(gold)));
                     KT(Visuals.Box("FendinhaGuizoBico", transform,
                         new Vector3(0f, 0.72f, 1.66f),
                         new Vector3(0.16f, 0.035f, 0.05f), dark));
