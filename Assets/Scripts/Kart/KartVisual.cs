@@ -88,6 +88,33 @@ namespace KartFamilia
         float _driftSmokeTimer;
         float _offroadTimer;
         int _driftPuffFlip;
+        // Passada 4: derrapagem longa sobe de nivel (tempo medido aqui
+        // a partir do IsDrifting ja exposto; nenhuma logica nova)
+        float _driftTime;
+        // Molas leves (pompom do Gabi, coque da Andrielly): sem alocacao
+        Transform _pompom;
+        Vector3 _pompomBase;
+        Vector3 _bunBasePos;
+        float _pompomOff, _pompomVel, _bunOff, _bunVel;
+        float _earFold;
+        // Efeitos novos desligados fora do estado: onda do turbo (mundo),
+        // seta de posicao, alerta de sentido errado e confete da chegada
+        GameObject _boostRing;
+        Material _boostRingMat;
+        float _boostRingTimer;
+        GameObject _posArrow;
+        Material _posArrowMat;
+        float _posArrowTimer;
+        bool _posArrowUp;
+        GameObject _wrongWaySign;
+        Material _wrongWayMat;
+        bool _wasFinished;
+        float _celebrateK;
+        const int ConfettiCount = 18;
+        GameObject[] _confetti;
+        Vector3[] _confettiVel;
+        float[] _confettiLife;
+        float[] _confettiSpin;
         // Fundicao de pecas estaticas por material (ver resumo da classe)
         readonly List<GameObject> _kartCast = new List<GameObject>();
         readonly List<GameObject> _kartTrim = new List<GameObject>();
@@ -265,13 +292,108 @@ namespace KartFamilia
                 a.b + (b.b - a.b) * t, 1f);
         }
 
+        // --- Materiais procedurais da passada 4 (texturas quase-brancas
+        // compartilhadas, criadas uma vez; a cor vem do material, como
+        // nas texturas do Visuals). Nenhum shader novo: tudo Standard
+        // via Visuals.Textured, com o keep-alive de sempre.
+        static Texture2D _flakeTex, _weaveTex, _strandTex, _furTex;
+
+        static float CellHash(int x, int y, int seed)
+        {
+            int h = x * 374761393 + y * 668265263 + seed * 974634211;
+            h = (h ^ (h >> 13)) * 1274126177;
+            return ((h ^ (h >> 16)) & 1023) / 1023f;
+        }
+
+        static Texture2D MakeShadeTexture(string name,
+            System.Func<int, int, float> shade)
+        {
+            var tex = new Texture2D(64, 64);
+            tex.name = name;
+            for (int y = 0; y < 64; y++)
+                for (int x = 0; x < 64; x++)
+                {
+                    float v = Mathf.Clamp(shade(x, y), 0.80f, 1.14f);
+                    tex.SetPixel(x, y, new Color(v, v, v));
+                }
+            tex.Apply();
+            tex.wrapMode = TextureWrapMode.Repeat;
+            tex.filterMode = FilterMode.Bilinear;
+            tex.anisoLevel = 4;
+            return tex;
+        }
+
+        // Floco metalico sutil da pintura: pontinhos claros raros sobre
+        // base quase branca (o verniz continua mandando no brilho)
+        static Material FlakePaint(Color color, float gloss)
+        {
+            if (_flakeTex == null)
+                _flakeTex = MakeShadeTexture("FlocoPintura", (x, y) =>
+                {
+                    float v = 0.985f + CellHash(x / 8, y / 8, 7) * 0.02f;
+                    if (CellHash(x, y, 13) > 0.93f) v = 1.12f;
+                    else if (CellHash(x, y, 17) > 0.96f) v = 0.94f;
+                    return v;
+                });
+            return Visuals.Textured(color, _flakeTex, gloss, 3f, 3f);
+        }
+
+        // Tecido: trama xadrez fininha, fosca (camiseta, gorro, calca)
+        static Material FabricMat(Color color)
+        {
+            if (_weaveTex == null)
+                _weaveTex = MakeShadeTexture("TramaTecido", (x, y) =>
+                    ((x / 4 + y / 4) % 2 == 0) ? 1.0f : 0.93f);
+            return Visuals.Textured(color, _weaveTex, 0.16f, 4f, 4f);
+        }
+
+        // Cabelo: fios verticais ondulados + brilho intermediario
+        // (entre o fosco do plastico e o verniz da carroceria)
+        static Material HairMat(Color color)
+        {
+            if (_strandTex == null)
+                _strandTex = MakeShadeTexture("FiosCabelo", (x, y) =>
+                {
+                    float wave = Mathf.Sin((x + Mathf.Sin(y * 0.22f) * 2f)
+                        * 1.9f);
+                    return 0.96f + wave * 0.045f
+                        + CellHash(x / 4, y / 8, 29) * 0.03f;
+                });
+            return Visuals.Textured(color, _strandTex, 0.46f, 3f, 1f);
+        }
+
+        // Pelagem: risquinhos curtos desencontrados, bem fosca. A cor
+        // continua exatamente a da pelagem (Guri cinza frio, Gaia preto)
+        static Material FurMat(Color color)
+        {
+            if (_furTex == null)
+                _furTex = MakeShadeTexture("Pelagem", (x, y) =>
+                {
+                    int row = y / 6;
+                    int lx = (x + row * 5) % 12;
+                    float v = 0.97f + CellHash(x / 6, row, 31) * 0.04f;
+                    if (lx == 0) v *= 0.93f;
+                    return v;
+                });
+            return Visuals.Textured(color, _furTex, 0.18f, 3f, 2f);
+        }
+
+        static GameObject WithMat(GameObject go, Material material)
+        {
+            return Visuals.WithMaterial(go, material);
+        }
+
         void BuildKart()
         {
             Color body = _def.KartColor;
             Color dark = new Color(0.16f, 0.16f, 0.20f);
             Color cream = new Color(0.99f, 0.96f, 0.88f);
-            var paint = Visuals.Glossy(body);
-            var paintLight = Visuals.Glossy(LerpColor(body, Color.white, 0.22f));
+            // Pintura dois-tons com floco: capo claro, corpo na cor e
+            // saia/aerofolio um tom fundo; gloss alto no claro (verniz
+            // pegando sol) e menor no fundo (profundidade sem espelho)
+            var paint = FlakePaint(body, 0.80f);
+            var paintLight = FlakePaint(LerpColor(body, Color.white, 0.22f), 0.88f);
+            var paintDeep = FlakePaint(LerpColor(body, Color.black, 0.24f), 0.62f);
             // Cor de identidade secundaria: a da camiseta quando difere da
             // carroceria; senao creme (ou azul-marinho nos karts claros,
             // onde o creme sumiria: Luna e Gaia).
@@ -324,6 +446,27 @@ namespace KartFamilia
             sheen.GetComponent<MeshRenderer>().sharedMaterial =
                 Visuals.Transparent(new Color(1f, 1f, 1f, 0.20f));
             Visuals.NoShadow(sheen, true);
+            // Saia dois-tons: faixa funda em volta da base com filete
+            // creme por cima (o kart ganha a segunda cor sem renderizador
+            // de sombra novo: o corpo ja projeta a silhueta)
+            KT(Visuals.WithMaterial(Visuals.Box("SaiaDoisTons", transform,
+                new Vector3(0f, 0.27f, -0.05f),
+                new Vector3(1.46f, 0.24f, 2.32f), body), paintDeep));
+            KT(Visuals.WithMaterial(Visuals.Sphere("SaiaBico", transform,
+                new Vector3(0f, 0.27f, 1.10f),
+                new Vector3(1.34f, 0.42f, 1.02f), body), paintDeep));
+            for (int s = -1; s <= 1; s += 2)
+                KT(Visuals.Box("FileteSaia", transform,
+                    new Vector3(s * 0.735f, 0.40f, -0.05f),
+                    new Vector3(0.04f, 0.055f, 2.20f), cream));
+            // Segundo brilho de verniz, no para-lama traseiro direito
+            var sheenRear = KT(Visuals.Sphere("BrilhoVernizTras", transform,
+                new Vector3(0.80f, 0.96f, -0.95f),
+                new Vector3(0.30f, 0.09f, 0.62f), Color.white));
+            sheenRear.transform.localRotation = Quaternion.Euler(-10f, 0f, 10f);
+            sheenRear.GetComponent<MeshRenderer>().sharedMaterial =
+                Visuals.Transparent(new Color(1f, 1f, 1f, 0.20f));
+            Visuals.NoShadow(sheenRear, true);
             // Para-choque dianteiro creme e spoilerzinho escuro
             KT(Visuals.Capsule("ParachoqueFrente", transform,
                 new Vector3(0f, 0.29f, 1.56f),
@@ -419,6 +562,28 @@ namespace KartFamilia
                 new Vector3(1.05f, 0.95f, 0.42f), seat));
             KC(Visuals.Sphere("ApoioCabeca", transform, new Vector3(0f, 1.30f, -0.84f),
                 new Vector3(0.70f, 0.52f, 0.32f), seat));
+            // Cinto de corrida: duas alcas escuras saindo do encosto com
+            // fivela na cor de identidade e faixa no apoio de cabeca.
+            // Materiais ja usados no kart: fundem sem custo novo.
+            for (int s = -1; s <= 1; s += 2)
+            {
+                KT(Visuals.Box("AlcaCinto", transform,
+                    new Vector3(s * 0.40f, 1.02f, -0.52f),
+                    new Vector3(0.17f, 0.66f, 0.06f), dark,
+                    new Vector3(-8f, 0f, s * 9f)));
+                KT(Visuals.Box("AlcaCintoBaixa", transform,
+                    new Vector3(s * 0.42f, 0.68f, -0.30f),
+                    new Vector3(0.15f, 0.08f, 0.52f), dark,
+                    new Vector3(0f, s * -14f, 0f)));
+            }
+            KT(Visuals.WithMaterial(Visuals.Box("FivelaCinto", transform,
+                new Vector3(0f, 0.66f, -0.08f),
+                new Vector3(0.22f, 0.16f, 0.07f), accent),
+                Visuals.Glossy(accent)));
+            KT(Visuals.WithMaterial(Visuals.Box("FaixaApoioCabeca", transform,
+                new Vector3(0f, 1.34f, -0.66f),
+                new Vector3(0.72f, 0.13f, 0.06f), accent),
+                Visuals.Glossy(accent)));
 
             // Painel com mostradores acesos e coluna do volante: o piloto
             // deixa de segurar um volante flutuando no ar
@@ -441,12 +606,13 @@ namespace KartFamilia
             KC(Visuals.Capsule("ColunaVolante", transform,
                 new Vector3(0f, 0.80f, 0.50f),
                 new Vector3(0.13f, 0.28f, 0.13f), dark, new Vector3(62f, 0f, 0f)));
+            BuildDashDecor(accent, cream, dark);
 
             // Aerofolio envernizado com pontas creme e abas laterais: de
             // tras, o kart escuro (Gabi, Gaia) ganha contorno no asfalto
             KC(Visuals.WithMaterial(Visuals.Box("Aerofolio", transform,
                 new Vector3(0f, 1.02f, -1.28f),
-                new Vector3(1.62f, 0.13f, 0.5f), body), paint));
+                new Vector3(1.62f, 0.13f, 0.5f), body), paintDeep));
             var aeroStripe = KT(Visuals.Box("FaixaAero", transform,
                 new Vector3(0f, 1.02f, -1.545f),
                 new Vector3(1.34f, 0.10f, 0.04f), cream));
@@ -460,6 +626,12 @@ namespace KartFamilia
                 KT(Visuals.Sphere("PontaAero", transform,
                     new Vector3(s * 0.82f, 1.02f, -1.28f),
                     new Vector3(0.20f, 0.28f, 0.52f), cream));
+                // Emblema do piloto em bloquinhos creme na aba do
+                // aerofolio (mesma convencao de leitura da lateral)
+                AddPixelPattern(_kartTrim, transform, EmblemPattern(_def.Name),
+                    new Vector3(s * 0.935f, 1.02f, -1.28f),
+                    new Vector3(0f, 0f, s < 0 ? -1f : 1f), Vector3.up,
+                    0.042f, cream, null, true);
                 KC(Visuals.Box("SuporteAero", transform,
                     new Vector3(s * 0.70f, 0.72f, -1.24f),
                     new Vector3(0.15f, 0.55f, 0.15f), dark));
@@ -595,6 +767,21 @@ namespace KartFamilia
                 trim.Add(Visuals.Sphere("PontinhoRoda", wheel.transform,
                     new Vector3(0.22f, outY, 0f),
                     new Vector3(0.16f, 0.20f, 0.16f), cream));
+                // Sulcos do pneu: bloquinhos creme alternados em volta da
+                // banda (espaco local da roda: eixo Y, raio 0,5 em XZ).
+                // Creme funde com a faixa branca: zero renderizador novo,
+                // e o giro da roda le ainda melhor de lado.
+                for (int t = 0; t < 12; t++)
+                {
+                    float a = t / 12f * Mathf.PI * 2f;
+                    var tread = Visuals.Box("SulcoPneu", wheel.transform,
+                        new Vector3(Mathf.Cos(a) * 0.50f,
+                            (t % 2 == 0 ? -0.16f : 0.16f),
+                            Mathf.Sin(a) * 0.50f),
+                        new Vector3(0.20f, 0.58f, 0.09f), cream,
+                        new Vector3(0f, 90f - a * Mathf.Rad2Deg, 0f));
+                    trim.Add(tread);
+                }
                 foreach (var part in trim) Visuals.NoShadow(part, true);
                 Visuals.CombineStatic(wheel.transform, "RodaDetalhe", trim, false, true);
                 Wheels[i] = wheel.transform;
@@ -646,6 +833,139 @@ namespace KartFamilia
             InvincibleRing.SetActive(false);
         }
 
+        // Emblema de bloquinhos de cada piloto (aba do aerofolio)
+        static string[] EmblemPattern(string name)
+        {
+            switch (name)
+            {
+                case "Andrielly":
+                    return new[] { ".#.#.", "#####", "#####", ".###.", "..#.." };
+                case "Gabi":
+                    return new[] { ".###.", "#####", "#####" };
+                case "Tom":
+                    return new[] { "..#..", ".###.", "#####", ".###.", "..#.." };
+                case "José":
+                case "Vaine":
+                    return new[] { "##.##", "#.#.#", "##.##" };
+                case "Eduarda":
+                    return new[] { ".##.#", "#..#.", "#..#.", ".##.." };
+                case "Ellyan":
+                    return new[] { "..##.", ".##..", "#####", "..##.", ".##.." };
+                case "Luna":
+                    return new[] { "..#..", ".###.", "#####", "..#.." };
+                case "Mimita":
+                    return new[] { "#.#.#", "#.#.#", "#####" };
+                case "Gaia":
+                    return new[] { ".###.", "#####", "#####", ".#.#." };
+                default: // Willian e Guri: patinha
+                    return new[] { "#.#.#", "#####", ".###." };
+            }
+        }
+
+        // Decoracao do painel por piloto, tudo fundido no detalhe do
+        // kart: copinho azul do Guri (agua sabor azul), vasinho da Luna
+        // (agua sabor planta), dentinhos da Mimita na lateral, guizo da
+        // Gaia no bico e plaquinha de identidade para todo mundo.
+        void BuildDashDecor(Color accent, Color cream, Color dark)
+        {
+            // Plaquinha creme com miolo na cor de identidade (esquerda)
+            var plaque = KT(Visuals.Cylinder("PlaquinhaPainel", transform,
+                new Vector3(-0.40f, 0.94f, 0.60f),
+                new Vector3(0.27f, 0.045f, 0.27f), cream));
+            Visuals.NoShadow(plaque, true);
+            KT(Visuals.WithMaterial(Visuals.Sphere("MioloPlaquinha", transform,
+                new Vector3(-0.40f, 0.97f, 0.60f),
+                new Vector3(0.15f, 0.06f, 0.15f), accent),
+                Visuals.Glossy(accent)));
+            switch (_def.Name)
+            {
+                case "Guri":
+                {
+                    // Copinho azul com aguinha dentro e alcinha
+                    Color cupBlue = new Color(0.15f, 0.45f, 0.95f);
+                    KT(Visuals.WithMaterial(Visuals.Cylinder("CopinhoAzul",
+                        transform, new Vector3(0.40f, 1.04f, 0.60f),
+                        new Vector3(0.21f, 0.24f, 0.21f), cupBlue),
+                        Visuals.Glossy(cupBlue)));
+                    KT(Visuals.Cylinder("BordaCopinho", transform,
+                        new Vector3(0.40f, 1.16f, 0.60f),
+                        new Vector3(0.24f, 0.05f, 0.24f), cream));
+                    var water = KT(Visuals.Cylinder("AguinhaAzulPainel",
+                        transform, new Vector3(0.40f, 1.185f, 0.60f),
+                        new Vector3(0.18f, 0.03f, 0.18f),
+                        new Color(0.45f, 0.78f, 1f)));
+                    water.GetComponent<MeshRenderer>().sharedMaterial =
+                        Visuals.Emissive(new Color(0.35f, 0.70f, 1f), 0.8f);
+                    Visuals.NoShadow(water, true);
+                    KT(Visuals.WithMaterial(Visuals.Capsule("AlcinhaCopinho",
+                        transform, new Vector3(0.53f, 1.04f, 0.60f),
+                        new Vector3(0.06f, 0.15f, 0.06f), cupBlue,
+                        new Vector3(0f, 0f, -18f)), Visuals.Glossy(cupBlue)));
+                    break;
+                }
+                case "Luna":
+                {
+                    // Vasinho de planta com folhinhas (agua sabor planta)
+                    Color terra = new Color(0.80f, 0.42f, 0.25f);
+                    Color leaf = new Color(0.25f, 0.70f, 0.35f);
+                    KT(Visuals.Cylinder("VasinhoPainel", transform,
+                        new Vector3(0.40f, 1.03f, 0.60f),
+                        new Vector3(0.24f, 0.22f, 0.24f), terra));
+                    KT(Visuals.Cylinder("BordaVasinho", transform,
+                        new Vector3(0.40f, 1.14f, 0.60f),
+                        new Vector3(0.28f, 0.06f, 0.28f), terra));
+                    KT(Visuals.Cylinder("TerrinhaVasinho", transform,
+                        new Vector3(0.40f, 1.17f, 0.60f),
+                        new Vector3(0.22f, 0.03f, 0.22f), dark));
+                    KT(Visuals.Capsule("CabinhoPlanta", transform,
+                        new Vector3(0.40f, 1.25f, 0.60f),
+                        new Vector3(0.05f, 0.14f, 0.05f), leaf));
+                    for (int i = -1; i <= 1; i++)
+                    {
+                        var leafBall = KT(Visuals.Sphere("FolhinhaPainel",
+                            transform,
+                            new Vector3(0.40f + i * 0.11f,
+                                1.35f + (i == 0 ? 0.05f : 0f), 0.60f),
+                            new Vector3(0.17f, 0.13f, 0.17f), leaf));
+                        Visuals.NoShadow(leafBall, true);
+                    }
+                    break;
+                }
+                case "Mimita":
+                {
+                    // Dentinhos de baixo decalque nas duas laterais,
+                    // atras do numero redondinho (creme funde de graca)
+                    string[] teeth = { "#.#.#", "#.#.#", "#####" };
+                    for (int s = -1; s <= 1; s += 2)
+                        AddPixelPattern(_kartTrim, transform, teeth,
+                            new Vector3(s * 0.905f, 0.50f, -0.42f),
+                            new Vector3(0f, 0f, s < 0 ? -1f : 1f), Vector3.up,
+                            0.060f, cream, null, true);
+                    break;
+                }
+                case "Gaia":
+                {
+                    // Guizo dourado no bico, com tirinha, fendinha e brilho
+                    Color gold = new Color(0.98f, 0.80f, 0.15f);
+                    KT(Visuals.Box("TirinhaGuizoBico", transform,
+                        new Vector3(0f, 0.68f, 1.46f),
+                        new Vector3(0.16f, 0.22f, 0.08f), dark,
+                        new Vector3(24f, 0f, 0f)));
+                    KT(Visuals.WithMaterial(Visuals.Sphere("GuizoBico",
+                        transform, new Vector3(0f, 0.78f, 1.52f),
+                        Vector3.one * 0.30f, gold), Visuals.Glossy(gold)));
+                    KT(Visuals.Box("FendinhaGuizoBico", transform,
+                        new Vector3(0f, 0.72f, 1.66f),
+                        new Vector3(0.16f, 0.035f, 0.05f), dark));
+                    var bellShine = KT(Visuals.Sphere("BrilhoGuizoBico",
+                        transform, new Vector3(-0.08f, 0.87f, 1.63f),
+                        Vector3.one * 0.08f, cream));
+                    Visuals.NoShadow(bellShine, true);
+                    break;
+                }
+            }
+        }
+
         void BuildHuman()
         {
             Color skin = _def.SkinColor;
@@ -663,9 +983,9 @@ namespace KartFamilia
             // Torso chibi arredondado, barriguinha um tom mais claro,
             // faixa creme de corrida e numero nas costas (identidade
             // vista de tras, como a camera de perseguicao enxerga)
-            PC(Visuals.Sphere("Torso", _pilotRoot.transform,
+            PC(WithMat(Visuals.Sphere("Torso", _pilotRoot.transform,
                 new Vector3(0f, 1.08f, -0.28f),
-                new Vector3(0.86f, 0.92f, 0.72f), shirt));
+                new Vector3(0.86f, 0.92f, 0.72f), shirt), FabricMat(shirt)));
             PC(Visuals.Sphere("Barriguinha", _pilotRoot.transform,
                 new Vector3(0f, 0.99f, -0.04f),
                 new Vector3(0.70f, 0.64f, 0.52f),
@@ -694,13 +1014,13 @@ namespace KartFamilia
             Color pants = LerpColor(shirt, new Color(0.16f, 0.20f, 0.34f), 0.55f);
             for (int s = -1; s <= 1; s += 2)
             {
-                PC(Visuals.Sphere("Ombro", _pilotRoot.transform,
+                PC(WithMat(Visuals.Sphere("Ombro", _pilotRoot.transform,
                     new Vector3(s * 0.42f, 1.33f, -0.24f),
-                    Vector3.one * 0.42f, shirt));
-                PC(Visuals.Capsule("Coxa", _pilotRoot.transform,
+                    Vector3.one * 0.42f, shirt), FabricMat(shirt)));
+                PC(WithMat(Visuals.Capsule("Coxa", _pilotRoot.transform,
                     new Vector3(s * 0.26f, 0.73f, 0.00f),
                     new Vector3(0.30f, 0.40f, 0.30f), pants,
-                    new Vector3(80f, 0f, s * 6f)));
+                    new Vector3(80f, 0f, s * 6f)), FabricMat(pants)));
                 PT(Visuals.Sphere("Sapatinho", _pilotRoot.transform,
                     new Vector3(s * 0.27f, 0.62f, 0.42f),
                     new Vector3(0.30f, 0.22f, 0.48f), cream));
@@ -717,10 +1037,10 @@ namespace KartFamilia
             for (int s = -1; s <= 1; s += 2)
             {
                 int idx = s < 0 ? 0 : 1;
-                _arms[idx] = Visuals.Capsule("Braco", _pilotRoot.transform,
+                _arms[idx] = WithMat(Visuals.Capsule("Braco", _pilotRoot.transform,
                     new Vector3(s * 0.44f, 1.08f, 0.06f),
                     new Vector3(0.26f, 0.42f, 0.26f), shirt,
-                    new Vector3(55f, 0f, s * 18f)).transform;
+                    new Vector3(55f, 0f, s * 18f)), FabricMat(shirt)).transform;
                 // Punho da manga acompanhando o braco (filho da capsula)
                 var cuff = Visuals.Sphere("PunhoManga", _arms[idx],
                     new Vector3(0f, 0.72f, 0f),
@@ -757,9 +1077,10 @@ namespace KartFamilia
                 // Gabi: gorro preto com barra canelada, pompom e os
                 // cacheados escapando em volta da cabeca inteira
                 Color beanie = new Color(0.10f, 0.10f, 0.12f);
-                PC(Visuals.Sphere("Gorro", _pilotRoot.transform,
+                PC(WithMat(Visuals.Sphere("Gorro", _pilotRoot.transform,
                     new Vector3(0f, 2.08f, -0.24f),
-                    new Vector3(0.97f, 0.74f, 0.97f), beanie));
+                    new Vector3(0.97f, 0.74f, 0.97f), beanie),
+                    FabricMat(beanie)));
                 PC(Visuals.Cylinder("BarraGorro", _pilotRoot.transform,
                     new Vector3(0f, 1.99f, -0.24f),
                     new Vector3(0.95f, 0.17f, 0.95f),
@@ -773,33 +1094,40 @@ namespace KartFamilia
                         new Vector3(0.07f, 0.18f, 0.07f), beanie,
                         new Vector3(0f, -a * Mathf.Rad2Deg, 0f)));
                 }
-                PC(Visuals.Sphere("PompomGorro", _pilotRoot.transform,
-                    new Vector3(0f, 2.46f, -0.24f),
-                    Vector3.one * 0.34f, new Color(0.24f, 0.24f, 0.28f)));
+                // Pompom fora da fusao: ele quica numa molinha propria
+                // (aceleracao/curva), um renderizador pequeno sem sombra
+                var pompom = WithMat(Visuals.Sphere("PompomGorro",
+                    _pilotRoot.transform, new Vector3(0f, 2.46f, -0.24f),
+                    Vector3.one * 0.34f, new Color(0.24f, 0.24f, 0.28f)),
+                    FabricMat(new Color(0.24f, 0.24f, 0.28f)));
+                Visuals.NoShadow(pompom, true);
+                _pompom = pompom.transform;
+                _pompomBase = _pompom.localPosition;
                 for (int i = 0; i < 9; i++)
                 {
                     float a = i / 9f * Mathf.PI * 2f + 0.3f;
                     float front = Mathf.Sin(a); // +Z e a frente do rosto
-                    PC(Visuals.Sphere("Cacheado", _pilotRoot.transform,
+                    PC(WithMat(Visuals.Sphere("Cacheado", _pilotRoot.transform,
                         new Vector3(Mathf.Cos(a) * 0.43f,
                             front > 0.5f ? 1.98f : 1.80f,
                             -0.24f + front * 0.43f),
-                        Vector3.one * 0.30f, hair));
+                        Vector3.one * 0.30f, hair), HairMat(hair)));
                 }
-                PC(Visuals.Sphere("CacheadoNuca", _pilotRoot.transform,
+                PC(WithMat(Visuals.Sphere("CacheadoNuca", _pilotRoot.transform,
                     new Vector3(0f, 1.72f, -0.60f),
-                    new Vector3(0.80f, 0.52f, 0.42f), hair));
+                    new Vector3(0.80f, 0.52f, 0.42f), hair), HairMat(hair)));
             }
             else
             {
-                PC(Visuals.Sphere("Cabelo", _pilotRoot.transform,
+                PC(WithMat(Visuals.Sphere("Cabelo", _pilotRoot.transform,
                     new Vector3(0f, 2.04f, -0.32f),
-                    new Vector3(0.94f, 0.78f, 0.92f), hair));
+                    new Vector3(0.94f, 0.78f, 0.92f), hair), HairMat(hair)));
                 // Franjinha em ondinhas sobre a testa
                 for (int i = -1; i <= 1; i++)
-                    PC(Visuals.Sphere("Franja", _pilotRoot.transform,
+                    PC(WithMat(Visuals.Sphere("Franja", _pilotRoot.transform,
                         new Vector3(i * 0.27f, 2.15f, 0.08f),
-                        new Vector3(0.36f, 0.30f, 0.32f), hair));
+                        new Vector3(0.36f, 0.30f, 0.32f), hair),
+                        HairMat(hair)));
                 if (_def.BigBeard || _def.ThinBeard || isJose)
                     for (int s = -1; s <= 1; s += 2)
                         PC(Visuals.Box("Costeleta", _pilotRoot.transform,
@@ -810,15 +1138,16 @@ namespace KartFamilia
                     // So a Andrielly anima o cabelo (sobe para o coque na
                     // ultima volta); das outras o cabelo longo funde.
                     var animated = new List<Transform>();
-                    var backHair = Visuals.Sphere("CabeloLongo", _pilotRoot.transform,
-                        new Vector3(0f, 1.42f, -0.62f),
-                        new Vector3(0.95f, 1.35f, 0.42f), hair);
+                    var backHair = WithMat(Visuals.Sphere("CabeloLongo",
+                        _pilotRoot.transform, new Vector3(0f, 1.42f, -0.62f),
+                        new Vector3(0.95f, 1.35f, 0.42f), hair), HairMat(hair));
                     if (isAndri) animated.Add(backHair.transform); else PC(backHair);
                     for (int s = -1; s <= 1; s += 2)
                     {
-                        var strand = Visuals.Capsule("MechaLateral",
+                        var strand = WithMat(Visuals.Capsule("MechaLateral",
                             _pilotRoot.transform, new Vector3(s * 0.42f, 1.55f, -0.38f),
-                            new Vector3(0.30f, 0.55f, 0.30f), hair);
+                            new Vector3(0.30f, 0.55f, 0.30f), hair),
+                            HairMat(hair));
                         if (isAndri) animated.Add(strand.transform); else PC(strand);
                     }
                     // Brilho do cabelo e pontinhas onduladas embaixo
@@ -829,21 +1158,24 @@ namespace KartFamilia
                     if (isAndri) animated.Add(shine.transform); else PT(shine);
                     for (int i = -1; i <= 1; i++)
                     {
-                        var tip = Visuals.Sphere("PontaCabelo", _pilotRoot.transform,
+                        var tip = WithMat(Visuals.Sphere("PontaCabelo",
+                            _pilotRoot.transform,
                             new Vector3(i * 0.30f, 0.92f, -0.60f),
-                            Vector3.one * 0.37f, hair);
+                            Vector3.one * 0.37f, hair), HairMat(hair));
                         if (isAndri) animated.Add(tip.transform); else PC(tip);
                     }
                     if (isEduarda)
                         // Eduarda: cachinhos nas laterais e nas pontas
                         for (int s = -1; s <= 1; s += 2)
                         {
-                            PC(Visuals.Sphere("Cachinho", _pilotRoot.transform,
+                            PC(WithMat(Visuals.Sphere("Cachinho",
+                                _pilotRoot.transform,
                                 new Vector3(s * 0.49f, 1.42f, -0.40f),
-                                Vector3.one * 0.34f, hair));
-                            PC(Visuals.Sphere("Cachinho", _pilotRoot.transform,
+                                Vector3.one * 0.34f, hair), HairMat(hair)));
+                            PC(WithMat(Visuals.Sphere("Cachinho",
+                                _pilotRoot.transform,
                                 new Vector3(s * 0.47f, 1.14f, -0.48f),
-                                Vector3.one * 0.32f, hair));
+                                Vector3.one * 0.32f, hair), HairMat(hair)));
                         }
                     if (animated.Count > 0)
                     {
@@ -875,13 +1207,15 @@ namespace KartFamilia
                     // costas (e o que se ve dela perseguindo o kart)
                     Color purple = new Color(0.62f, 0.30f, 0.90f);
                     for (int s = -1; s <= 1; s += 2)
-                        PT(Visuals.Capsule("MechaRoxa", _pilotRoot.transform,
+                        PT(WithMat(Visuals.Capsule("MechaRoxa", _pilotRoot.transform,
                             new Vector3(s * 0.44f, 1.62f, -0.34f),
-                            new Vector3(0.19f, 0.52f, 0.19f), purple));
+                            new Vector3(0.19f, 0.52f, 0.19f), purple),
+                            HairMat(purple)));
                     for (int i = -1; i <= 1; i++)
-                        PT(Visuals.Capsule("MechaRoxaCostas", _pilotRoot.transform,
+                        PT(WithMat(Visuals.Capsule("MechaRoxaCostas", _pilotRoot.transform,
                             new Vector3(i * 0.30f, 1.50f, -0.80f),
-                            new Vector3(0.17f, 0.56f, 0.17f), purple));
+                            new Vector3(0.17f, 0.56f, 0.17f), purple),
+                            HairMat(purple)));
                     PT(Visuals.Capsule("MechaRoxaFranja", _pilotRoot.transform,
                         new Vector3(0.24f, 2.08f, 0.14f),
                         new Vector3(0.14f, 0.28f, 0.14f), purple,
@@ -909,9 +1243,9 @@ namespace KartFamilia
             {
                 // Willian: barba grande e cheia, com bochechas, pontinha
                 // no queixo e bigode em duas metades (nariz livre)
-                PC(Visuals.Sphere("BarbaGrande", _pilotRoot.transform,
+                PC(WithMat(Visuals.Sphere("BarbaGrande", _pilotRoot.transform,
                     new Vector3(0f, 1.47f, 0.00f),
-                    new Vector3(0.88f, 0.92f, 0.58f), hair));
+                    new Vector3(0.88f, 0.92f, 0.58f), hair), HairMat(hair)));
                 for (int s = -1; s <= 1; s += 2)
                 {
                     PC(Visuals.Sphere("BochechaBarba", _pilotRoot.transform,
@@ -926,16 +1260,16 @@ namespace KartFamilia
                     moustache.transform.localRotation =
                         Quaternion.Euler(0f, 0f, s * -14f);
                 }
-                PC(Visuals.Sphere("PontaBarba", _pilotRoot.transform,
+                PC(WithMat(Visuals.Sphere("PontaBarba", _pilotRoot.transform,
                     new Vector3(0f, 1.08f, 0.08f),
-                    new Vector3(0.54f, 0.56f, 0.44f), hair));
+                    new Vector3(0.54f, 0.56f, 0.44f), hair), HairMat(hair)));
             }
             if (_def.ThinBeard)
             {
                 // Ellyan: barba ralinha no queixo, bigodinho fino, boca livre
-                PC(Visuals.Sphere("BarbaRalinha", _pilotRoot.transform,
+                PC(WithMat(Visuals.Sphere("BarbaRalinha", _pilotRoot.transform,
                     new Vector3(0f, 1.57f, 0.02f),
-                    new Vector3(0.72f, 0.42f, 0.50f), hair));
+                    new Vector3(0.72f, 0.42f, 0.50f), hair), HairMat(hair)));
                 PC(Visuals.Sphere("QueixoBarba", _pilotRoot.transform,
                     new Vector3(0f, 1.48f, 0.13f),
                     new Vector3(0.42f, 0.34f, 0.34f), hair));
@@ -1039,9 +1373,9 @@ namespace KartFamilia
             Color stripe = isMimita ? patch : furDark;
 
             // Corpinho redondo de pelucia
-            PC(Visuals.Sphere("CorpoGato", _pilotRoot.transform,
+            PC(WithMat(Visuals.Sphere("CorpoGato", _pilotRoot.transform,
                 new Vector3(0f, 0.98f, -0.30f),
-                new Vector3(0.95f, 1.02f, 1.0f), fur));
+                new Vector3(0.95f, 1.02f, 1.0f), fur), FurMat(fur)));
             // Mancha no peito (Luna branca, Mimita caramelo) ou barriguinha
             // um tom mais clara (Guri e Gaia)
             if (isLuna || isMimita)
@@ -1063,6 +1397,32 @@ namespace KartFamilia
                 PC(Visuals.Sphere("ManchaCostas", _pilotRoot.transform,
                     new Vector3(0f, 1.12f, -0.68f),
                     new Vector3(0.55f, 0.68f, 0.38f), furDark));
+            // Listras de tigrado nas costas (tres faixas sobre a mancha,
+            // na cor de listra de cada gato: Guri cinza frio mais fundo,
+            // Mimita caramelo sobre o preto, Luna cinza, Gaia cinza bem
+            // escuro e sutil) e nas patinhas traseiras. Mesmo material
+            // das listrinhas da testa: fundem sem renderizador novo.
+            for (int i = 0; i < 3; i++)
+            {
+                float bandY = 1.28f - i * 0.17f;
+                float bandZ = i == 1 ? -0.865f : -0.825f;
+                var band = PT(Visuals.Box("ListraCostas", _pilotRoot.transform,
+                    new Vector3(0f, bandY, bandZ),
+                    new Vector3(0.52f - i * 0.05f, 0.075f, 0.06f), stripe,
+                    new Vector3(-14f + i * 12f, 0f, 0f)));
+                Visuals.NoShadow(band, true);
+            }
+            for (int s = -1; s <= 1; s += 2)
+                for (int i = 0; i < 2; i++)
+                {
+                    var legBand = PT(Visuals.Box("ListraPatinha",
+                        _pilotRoot.transform,
+                        new Vector3(s * 0.48f, 0.79f - i * 0.03f,
+                            0.02f + i * 0.18f),
+                        new Vector3(0.34f, 0.05f, 0.09f), stripe,
+                        new Vector3(10f, 0f, 0f)));
+                    Visuals.NoShadow(legBand, true);
+                }
             // Patinhas traseiras sentadas com almofadinhas rosadas
             for (int s = -1; s <= 1; s += 2)
             {
@@ -1099,9 +1459,9 @@ namespace KartFamilia
                 _armBaseRot[idx] = _arms[idx].localRotation;
             }
             // Cabecao chibi com focinho de duas bochechas e queixinho
-            PC(Visuals.Sphere("CabecaGato", _pilotRoot.transform,
+            PC(WithMat(Visuals.Sphere("CabecaGato", _pilotRoot.transform,
                 new Vector3(0f, 1.82f, -0.18f),
-                new Vector3(0.98f, 0.88f, 0.92f), fur));
+                new Vector3(0.98f, 0.88f, 0.92f), fur), FurMat(fur)));
             if (isMimita)
             {
                 // Tricolor com preto predominante: mancha caramelo num
@@ -1357,10 +1717,36 @@ namespace KartFamilia
             Visuals.NoShadow(topper, true);
             _heldTopper = topper.GetComponent<MeshRenderer>();
             _heldIcon.SetActive(false);
+            // Onda de choque do turbo: anel em espaco de mundo (fica
+            // para tras enquanto o kart sai), um por kart, reaproveitado
+            _boostRing = Visuals.Cylinder("OndaTurbo", null,
+                new Vector3(0f, -50f, 0f), new Vector3(1.6f, 0.05f, 1.6f),
+                Color.white);
+            _boostRingMat = Visuals.UniqueTransparent(
+                new Color(0.55f, 0.82f, 1f, 0.55f));
+            _boostRingMat.EnableKeyword("_EMISSION");
+            _boostRingMat.SetColor("_EmissionColor",
+                new Color(0.40f, 0.72f, 1f) * 1.3f);
+            _boostRing.GetComponent<MeshRenderer>().sharedMaterial =
+                _boostRingMat;
+            Visuals.NoShadow(_boostRing, true);
+            _boostRing.SetActive(false);
+            // Seta de mudanca de posicao (verde sobe, vermelha desce) e
+            // exclamacao de sentido errado: bloquinhos fundidos num
+            // renderizador cada, desligados fora do evento/estado
+            _posArrowMat = UniqueEmissive(new Color(0.35f, 0.95f, 0.45f), 1.6f);
+            _posArrow = BuildPixelSign("SetaPosicao",
+                new[] { "..#..", ".###.", "#####", "..#..", "..#.." },
+                0.075f, _posArrowMat);
+            _wrongWayMat = UniqueEmissive(new Color(1f, 0.25f, 0.22f), 1.7f);
+            _wrongWaySign = BuildPixelSign("SentidoErrado",
+                new[] { "..#..", "..#..", "..#..", ".....", "..#.." },
+                0.085f, _wrongWayMat);
             // Efeito aceso nao projeta sombra (chama/estrela/Zzz com
             // sombra no chao quebraria a ilusao de brinquedo)
             var effectRoots = new List<GameObject>
-                { _stars, _zzz, _shrinkRing, _heldIcon };
+                { _stars, _zzz, _shrinkRing, _heldIcon, _posArrow,
+                  _wrongWaySign };
             foreach (var flame in _flames) effectRoots.Add(flame.gameObject);
             foreach (var effectRoot in effectRoots)
             {
@@ -1373,6 +1759,34 @@ namespace KartFamilia
                     renderer.receiveShadows = false;
                 }
             }
+        }
+
+        // Emissivo proprio (cor muda por evento sem sujar o cache)
+        static Material UniqueEmissive(Color color, float intensity)
+        {
+            var mat = new Material(Visuals.StdShader);
+            mat.color = color;
+            mat.SetFloat("_Metallic", 0f);
+            mat.SetFloat("_Glossiness", 0.35f);
+            mat.EnableKeyword("_EMISSION");
+            mat.SetColor("_EmissionColor", color * intensity);
+            return mat;
+        }
+
+        GameObject BuildPixelSign(string name, string[] rows, float unit,
+            Material material)
+        {
+            var root = new GameObject(name);
+            root.transform.SetParent(transform, false);
+            root.transform.localPosition = new Vector3(0f, 3.05f, -0.10f);
+            var parts = new List<GameObject>();
+            AddPixelPattern(parts, root.transform, rows, Vector3.zero,
+                Vector3.right, Vector3.up, unit, Color.white, material,
+                false);
+            Visuals.CombineStatic(root.transform, name + "Fundido",
+                parts, false, false);
+            root.SetActive(false);
+            return root;
         }
 
         static Color ItemColor(ItemKind kind)
@@ -1443,14 +1857,50 @@ namespace KartFamilia
                 bob += Mathf.Sin(_clock * 43f + _phase) * 0.008f;
             transform.localPosition = new Vector3(0f, bob, 0f);
 
+            UpdateSprings(dt, accel, speedFactor, boosting);
+            bool finishedNow = _kart != null && _kart.Finished;
+            _celebrateK = Mathf.MoveTowards(_celebrateK,
+                finishedNow ? 1f : 0f, dt * 2.2f);
             UpdateEasterEggs(speed, dt);
             UpdatePilotPose(speed, speedFactor, accel, boosting, spinning,
                 sleeping, shrunk, dt);
             UpdateArmPose(dt);
-            UpdateFaceAndTail(speedFactor, boosting, spinning, sleeping, shrunk);
+            UpdateFaceAndTail(speedFactor, boosting, spinning, sleeping,
+                shrunk, dt, accel);
             UpdateStateEffects(speed, speedFactor, boosting, drifting,
                 spinning, sleeping, shrunk, invincible, offroad, dt);
             UpdatePuffs(speed, dt);
+            UpdateConfetti(dt);
+        }
+
+        // Molinha amortecida (pompom/coque): persegue um alvo que vem
+        // da aceleracao e do balanco do kart, com atraso elastico.
+        // Subpassos fixos: dt grande de engasgo nao explode a mola.
+        void UpdateSprings(float dt, float accel, float speedFactor,
+            bool boosting)
+        {
+            if (_pompom == null && _bun == null) return;
+            float target = Mathf.Clamp(-accel * 0.007f, -0.09f, 0.09f)
+                + Mathf.Sin(_clock * (8f + speedFactor * 8f) + _phase)
+                    * 0.020f * speedFactor
+                + (boosting ? -0.03f : 0f);
+            float step = Mathf.Min(dt, 0.05f);
+            for (int i = 0; i < 2; i++)
+            {
+                float h = step * 0.5f;
+                if (h <= 0f) break;
+                _pompomVel += ((target - _pompomOff) * 110f
+                    - _pompomVel * 9f) * h;
+                _pompomOff = Mathf.Clamp(_pompomOff + _pompomVel * h,
+                    -0.16f, 0.16f);
+                _bunVel += ((target * 0.8f - _bunOff) * 80f
+                    - _bunVel * 8f) * h;
+                _bunOff = Mathf.Clamp(_bunOff + _bunVel * h, -0.14f, 0.14f);
+            }
+            if (_pompom != null)
+                _pompom.localPosition = _pompomBase + new Vector3(
+                    -_steerSmooth * 0.06f * speedFactor, _pompomOff,
+                    _pompomOff * 0.6f);
         }
 
         // Pose do piloto inteiro: inclina nas curvas, debruca no turbo,
@@ -1472,6 +1922,10 @@ namespace KartFamilia
                 * 0.014f * (1f - speedFactor);
             float bounce = Mathf.Sin(_clock * (8f + speedFactor * 8f) + _phase)
                 * 0.018f * speedFactor;
+            // Comemoracao da chegada: pulinhos no banco
+            if (_celebrateK > 0f)
+                bounce += Mathf.Abs(Mathf.Sin(_clock * 7f + _phase))
+                    * 0.09f * _celebrateK;
             _pilotRoot.localPosition = _pilotAnchorPos
                 + new Vector3(0f, breathe + bounce, 0f);
             float breathScale = 1f + Mathf.Sin(_clock * 2.1f + _phase)
@@ -1528,6 +1982,19 @@ namespace KartFamilia
                     armRot = Quaternion.Slerp(armRot,
                         Quaternion.Euler(0f, 0f, s * -58f), _flexK);
                 }
+                if (_celebrateK > 0f)
+                {
+                    // Bracos/patinhas para cima comemorando, balancando
+                    float wave = Mathf.Sin(_clock * 9f + _phase
+                        + (i == 0 ? 0f : Mathf.PI)) * 0.10f;
+                    hand = Vector3.Lerp(hand,
+                        new Vector3(s * (0.62f + wave), 2.05f, 0.05f),
+                        _celebrateK);
+                    arm = Vector3.Lerp(arm,
+                        new Vector3(s * 0.52f, 1.55f, 0.0f), _celebrateK);
+                    armRot = Quaternion.Slerp(armRot,
+                        Quaternion.Euler(0f, 0f, s * -150f), _celebrateK);
+                }
                 _hands[i].localPosition = hand;
                 _arms[i].localPosition = arm;
                 _arms[i].localRotation = armRot;
@@ -1536,7 +2003,7 @@ namespace KartFamilia
 
         // Olhos, orelhas e rabo: a vida do chibi
         void UpdateFaceAndTail(float speedFactor, bool boosting,
-            bool spinning, bool sleeping, bool shrunk)
+            bool spinning, bool sleeping, bool shrunk, float dt, float accel)
         {
             if (_eyes != null)
             {
@@ -1564,11 +2031,21 @@ namespace KartFamilia
             {
                 // Orelha deita para tras com o vento, desaba no cochilo
                 // (a da Gaia acompanha a cabeca que segue o rival)
-                float fold = speedFactor * 20f + (boosting ? 10f : 0f);
+                float foldTarget = speedFactor * 20f + (boosting ? 10f : 0f)
+                    + Mathf.Clamp(accel * 0.7f, -6f, 8f);
+                // Orelha com atraso elastico: nao cola no vento de uma vez
+                _earFold = Mathf.Lerp(_earFold, foldTarget,
+                    1f - Mathf.Exp(-dt * 7f));
                 float droop = sleeping ? 16f : 0f;
                 for (int i = 0; i < _ears.Length; i++)
+                {
+                    float flick = Mathf.Sin(_clock * 2.3f + _phase
+                        + i * 2.1f) > 0.985f ? 9f : 0f;
                     _ears[i].localRotation = _earBaseRot[i]
-                        * Quaternion.Euler(-fold, 0f, _earSide[i] * droop);
+                        * Quaternion.Euler(-_earFold - flick, 0f,
+                            _earSide[i] * (droop
+                                - _steerSmooth * _driftK * 7f));
+                }
             }
             if (_tail != null)
             {
@@ -1586,6 +2063,11 @@ namespace KartFamilia
                     p.y += Mathf.Sin(_clock * wagFreq * 0.7f + _phase + i * 0.5f)
                         * 0.030f * t;
                     if (boosting) { p.z -= 0.16f * t; p.y -= 0.10f * t; }
+                    // Rabo fica para tras na acelerada e sobe na freada
+                    p.z -= Mathf.Clamp(accel * 0.012f, -0.10f, 0.14f) * t;
+                    if (_celebrateK > 0f)
+                        p.y += Mathf.Abs(Mathf.Sin(_clock * 10f + i))
+                            * 0.08f * t * _celebrateK;
                     if (sleeping) p.y -= 0.20f * t;
                     _tail[i].localPosition = p;
                 }
@@ -1598,7 +2080,41 @@ namespace KartFamilia
         {
             // Transicoes de estado soltam uma nuvenzinha tematica
             if (boosting && !_wasBoost)
+            {
                 BurstAtExhaust(new Color(0.65f, 0.85f, 1f), 4, 0.34f);
+                // Onda de choque no chao, em mundo: nasce sob o kart e
+                // fica para tras enquanto ele dispara
+                if (_boostRing != null)
+                {
+                    Vector3 wp = transform.position;
+                    _boostRing.transform.position =
+                        new Vector3(wp.x, wp.y + 0.10f, wp.z);
+                    _boostRing.transform.localScale =
+                        new Vector3(1.6f, 0.05f, 1.6f);
+                    _boostRingTimer = 0.45f;
+                    _boostRing.SetActive(true);
+                }
+            }
+            if (_boostRingTimer > 0f && _boostRing != null)
+            {
+                _boostRingTimer -= dt;
+                if (_boostRingTimer <= 0f) _boostRing.SetActive(false);
+                else
+                {
+                    float t = 1f - _boostRingTimer / 0.45f;
+                    float scale = 1.6f + t * 3.4f;
+                    _boostRing.transform.localScale =
+                        new Vector3(scale, 0.05f, scale);
+                    Color c = _boostRingMat.color;
+                    c.a = 0.55f * (1f - t) * (1f - t);
+                    _boostRingMat.color = c;
+                }
+            }
+            // Chegada: confete uma vez na transicao para Finished
+            bool finished = _kart != null && _kart.Finished;
+            if (finished && !_wasFinished) SpawnConfetti();
+            _wasFinished = finished;
+            UpdateSigns(dt);
             if (shrunk != _wasShrunk)
                 BurstAroundBase(new Color(0.78f, 0.58f, 1f), 6);
             if (spinning && !_wasSpin)
@@ -1735,27 +2251,41 @@ namespace KartFamilia
                 }
                 else _heldShown = ItemKind.None;
             }
-            // Fumaca da derrapagem nas rodas traseiras (com faisquinha
-            // laranja de vez em quando) e poeira fora da pista
+            // Fumaca da derrapagem em niveis pelo tempo derrapando:
+            // nivel 0 branquinha, nivel 1 azulada e maior (derrapagem
+            // longa), nivel 2 dourada com faisca a cada duas (a
+            // derrapagem que rende turbo). Tempo medido aqui do
+            // IsDrifting exposto; sair da derrapagem zera rapido.
+            if (drifting && speed > 8f) _driftTime += dt;
+            else _driftTime = Mathf.Max(0f, _driftTime - dt * 3f);
             if (drifting && speed > 8f)
             {
+                int tier = _driftTime > 1.6f ? 2
+                    : _driftTime > 0.7f ? 1 : 0;
                 _driftSmokeTimer -= dt;
                 if (_driftSmokeTimer <= 0f)
                 {
-                    _driftSmokeTimer = 0.045f;
+                    _driftSmokeTimer = tier == 2 ? 0.032f
+                        : tier == 1 ? 0.038f : 0.045f;
                     _driftPuffFlip++;
                     float side = _driftPuffFlip % 2 == 0 ? -0.84f : 0.84f;
-                    bool spark = _driftPuffFlip % 4 == 0;
+                    bool spark = tier == 2 ? _driftPuffFlip % 2 == 0
+                        : tier == 1 ? _driftPuffFlip % 3 == 0
+                        : _driftPuffFlip % 4 == 0;
                     Vector3 world = transform.TransformPoint(
                         new Vector3(side, 0.18f, -0.85f));
                     Vector3 vel = -transform.forward * 2.2f
                         + transform.right * (side > 0f ? 1.2f : -1.2f)
-                        + Vector3.up * (spark ? 1.6f : 0.9f);
+                        + Vector3.up * (spark ? 1.6f + tier * 0.35f : 0.9f);
+                    Color smoke = tier == 2 ? new Color(1f, 0.82f, 0.55f)
+                        : tier == 1 ? new Color(0.68f, 0.82f, 1f)
+                        : new Color(0.94f, 0.94f, 0.97f);
                     SpawnPuff(world, vel, spark ? 0.35f : 0.70f,
-                        spark ? 0.16f : 0.36f,
-                        spark ? new Color(1f, 0.62f, 0.22f)
-                            : new Color(0.94f, 0.94f, 0.97f),
-                        spark ? 0.55f : 0.30f);
+                        spark ? 0.16f + tier * 0.035f
+                            : 0.36f + tier * 0.07f,
+                        spark ? new Color(1f, 0.62f, 0.22f) : smoke,
+                        spark ? 0.55f + tier * 0.10f
+                            : 0.30f + tier * 0.06f);
                 }
             }
             if (offroad && speed > 9f)
@@ -1772,6 +2302,129 @@ namespace KartFamilia
                         -transform.forward * 2.6f + Vector3.up * 1.1f,
                         0.65f, 0.38f, new Color(0.82f, 0.74f, 0.58f), 0.32f);
                 }
+            }
+        }
+
+        // Seta de posicao e alerta de sentido errado, virados para a
+        // camera e pulsando; estados ja expostos (Position/WrongWay)
+        void UpdateSigns(float dt)
+        {
+            float headY = 3.05f + Mathf.Max(0f, _gabiK - 1f) * 1.7f;
+            if (_posArrowTimer > 0f) _posArrowTimer -= dt;
+            bool showArrow = _posArrowTimer > 0f && _posArrow != null;
+            if (_posArrow != null && _posArrow.activeSelf != showArrow)
+                _posArrow.SetActive(showArrow);
+            if (showArrow)
+            {
+                float t = 1f - _posArrowTimer / 0.9f;
+                float pulse = 1f + Mathf.Sin(t * Mathf.PI * 3f) * 0.16f;
+                _posArrow.transform.localPosition = new Vector3(0.55f,
+                    headY + t * 0.35f, -0.10f);
+                _posArrow.transform.localScale = Vector3.one * pulse;
+                if (_cam == null) _cam = Camera.main;
+                if (_cam != null)
+                    _posArrow.transform.rotation = _cam.transform.rotation
+                        * Quaternion.Euler(0f, 0f, _posArrowUp ? 0f : 180f);
+            }
+            bool wrongWay = _kart != null && _kart.WrongWay;
+            if (_wrongWaySign != null
+                && _wrongWaySign.activeSelf != wrongWay)
+                _wrongWaySign.SetActive(wrongWay);
+            if (wrongWay && _wrongWaySign != null)
+            {
+                float pulse = 1f + Mathf.Sin(_clock * 10f) * 0.18f;
+                _wrongWaySign.transform.localPosition = new Vector3(-0.55f,
+                    headY + Mathf.Sin(_clock * 6f) * 0.06f, -0.10f);
+                _wrongWaySign.transform.localScale = Vector3.one * pulse;
+                if (_cam == null) _cam = Camera.main;
+                if (_cam != null)
+                    _wrongWaySign.transform.rotation = _cam.transform.rotation;
+            }
+        }
+
+        void TriggerPositionArrow(bool up)
+        {
+            _posArrowUp = up;
+            _posArrowTimer = 0.9f;
+            if (_posArrowMat != null)
+            {
+                Color c = up ? new Color(0.35f, 0.95f, 0.45f)
+                    : new Color(1f, 0.35f, 0.30f);
+                _posArrowMat.color = c;
+                _posArrowMat.SetColor("_EmissionColor", c * 1.6f);
+            }
+        }
+
+        // Confete da chegada: plaquinhas coloridas em mundo, piscina
+        // fixa criada so na primeira chegada deste visual
+        void SpawnConfetti()
+        {
+            if (_confetti == null)
+            {
+                _confetti = new GameObject[ConfettiCount];
+                _confettiVel = new Vector3[ConfettiCount];
+                _confettiLife = new float[ConfettiCount];
+                _confettiSpin = new float[ConfettiCount];
+                Color[] palette =
+                {
+                    new Color(0.98f, 0.40f, 0.55f),
+                    new Color(0.30f, 0.70f, 1f),
+                    new Color(1f, 0.85f, 0.30f),
+                    new Color(0.45f, 0.90f, 0.50f),
+                    new Color(0.80f, 0.55f, 1f),
+                    new Color(1f, 0.65f, 0.30f),
+                };
+                for (int i = 0; i < ConfettiCount; i++)
+                {
+                    var piece = Visuals.Box("Confete", null,
+                        new Vector3(0f, -50f, 0f),
+                        new Vector3(0.16f, 0.02f, 0.24f),
+                        palette[i % palette.Length]);
+                    Visuals.NoShadow(piece, true);
+                    piece.SetActive(false);
+                    _confetti[i] = piece;
+                }
+            }
+            Vector3 origin = transform.position + Vector3.up * 2.2f;
+            for (int i = 0; i < ConfettiCount; i++)
+            {
+                float a = i / (float)ConfettiCount * Mathf.PI * 2f + _phase;
+                float radius = 1.6f + (i % 4) * 0.55f;
+                _confetti[i].transform.position = origin;
+                _confetti[i].transform.localScale =
+                    new Vector3(0.16f, 0.02f, 0.24f);
+                _confettiVel[i] = new Vector3(Mathf.Cos(a) * radius,
+                    3.4f + (i % 5) * 0.55f, Mathf.Sin(a) * radius);
+                _confettiLife[i] = 1.7f + (i % 4) * 0.22f;
+                _confettiSpin[i] = 240f + (i % 5) * 90f;
+                _confetti[i].SetActive(true);
+            }
+        }
+
+        void UpdateConfetti(float dt)
+        {
+            if (_confetti == null || dt <= 0f) return;
+            for (int i = 0; i < ConfettiCount; i++)
+            {
+                if (_confettiLife[i] <= 0f) continue;
+                _confettiLife[i] -= dt;
+                if (_confettiLife[i] <= 0f)
+                {
+                    _confetti[i].SetActive(false);
+                    continue;
+                }
+                // Cai devagar, balancando de lado como papel de verdade
+                _confettiVel[i] += Vector3.up * (-4.5f * dt);
+                _confettiVel[i] = Vector3.Lerp(_confettiVel[i],
+                    new Vector3(Mathf.Sin(_clock * 6f + i * 1.7f) * 0.8f,
+                        -1.1f, Mathf.Cos(_clock * 5f + i) * 0.8f),
+                    1f - Mathf.Exp(-dt * 2.4f));
+                _confetti[i].transform.position += _confettiVel[i] * dt;
+                _confetti[i].transform.Rotate(_confettiSpin[i] * dt,
+                    _confettiSpin[i] * 0.6f * dt, 0f);
+                float shrink = Mathf.Clamp01(_confettiLife[i] / 0.35f);
+                _confetti[i].transform.localScale =
+                    new Vector3(0.16f, 0.02f, 0.24f) * shrink;
             }
         }
 
@@ -2102,10 +2755,12 @@ namespace KartFamilia
                 case "Andrielly":
                 {
                     // Coque bem grande, nasce na ultima volta
-                    var bun = Visuals.Sphere("Coque", _pilotRoot,
+                    var bun = WithMat(Visuals.Sphere("Coque", _pilotRoot,
                         new Vector3(0f, 2.46f, -0.40f),
-                        Vector3.one * 0.01f, _def.HairColor);
+                        Vector3.one * 0.01f, _def.HairColor),
+                        HairMat(_def.HairColor));
                     _bun = bun.transform;
+                    _bunBasePos = _bun.localPosition;
                     var tie = Visuals.Cylinder("LacoCoque", _pilotRoot,
                         new Vector3(0f, 2.28f, -0.36f),
                         Vector3.one * 0.01f, new Color(0.98f, 0.50f, 0.72f),
@@ -2238,9 +2893,15 @@ namespace KartFamilia
                 // leitura so registra, nunca dispara na largada/menu.
                 if (_lastPosition != 0 && _kart.Position < _lastPosition
                     && speed > 2f)
+                {
                     NotifyOvertake();
+                    TriggerPositionArrow(true);
+                }
                 else if (_lastPosition != 0 && _kart.Position > _lastPosition)
+                {
                     NotifyOvertaken(speed);
+                    if (speed > 2f) TriggerPositionArrow(false);
+                }
                 _lastPosition = _kart.Position;
             }
 
@@ -2265,6 +2926,10 @@ namespace KartFamilia
                 float e = EaseOutBack(_bunK);
                 _bun.localScale = new Vector3(0.92f, 0.84f, 0.92f)
                     * Mathf.Max(0.01f, e);
+                // Coque quica na molinha (so ja crescido, na ultima volta)
+                _bun.localPosition = _bunBasePos + new Vector3(
+                    -_steerSmooth * 0.05f, _bunOff * _bunK,
+                    _bunOff * 0.6f * _bunK);
                 if (_bunTie != null)
                     _bunTie.localScale = new Vector3(0.58f, 0.20f, 0.58f)
                         * Mathf.Max(0.01f, e);
@@ -2396,6 +3061,15 @@ namespace KartFamilia
                 if (meshName != null && meshName.Contains("Fundid"))
                     Destroy(filter.sharedMesh);
             }
+            // Efeitos em mundo e materiais proprios nao sao filhos:
+            // destruir a mao para nao orfanar anel/confete entre corridas
+            if (_boostRing != null) Destroy(_boostRing);
+            if (_boostRingMat != null) Destroy(_boostRingMat);
+            if (_posArrowMat != null) Destroy(_posArrowMat);
+            if (_wrongWayMat != null) Destroy(_wrongWayMat);
+            if (_confetti != null)
+                for (int i = 0; i < _confetti.Length; i++)
+                    if (_confetti[i] != null) Destroy(_confetti[i]);
             // O visual e recriado a cada corrida: nao deixar fumacinha orfa
             if (_puffs == null) return;
             for (int i = 0; i < _puffs.Length; i++)

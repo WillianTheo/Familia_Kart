@@ -488,6 +488,10 @@ namespace KartFamilia
                     {
                         b.Go.SetActive(true);
                         b.Pop = 0.35f; // nasce estourando de volta
+                        SpawnRing(b.Go.transform.position
+                            + Vector3.down * 0.7f,
+                            new Color(1f, 0.72f, 0.40f),
+                            0.6f, 2.0f, 0.40f, 0.45f);
                     }
                     continue;
                 }
@@ -545,12 +549,19 @@ namespace KartFamilia
                     best.ItemRoulette = 0.9f;
                     GameAudio.PlayItemBoxPickup(best.IsPlayer);
                     if (best.IsPlayer) GameAudio.PlayRoulette(0.9f);
-                    // Coleta estoura em anel e respingos laranja/rosa
+                    // Coleta estoura em anel duplo, respingos laranja e
+                    // uma coluninha de brilhos rosa subindo (passada 4:
+                    // so visual, piscina e tempos de jogo intactos)
                     SpawnRing(b.Go.transform.position + Vector3.down * 0.7f,
                         new Color(1f, 0.66f, 0.25f), 1.2f, 3.4f, 0.45f, 0.55f);
+                    SpawnRing(b.Go.transform.position + Vector3.down * 0.55f,
+                        new Color(1f, 0.55f, 0.70f), 0.7f, 2.2f, 0.60f, 0.50f);
                     SpawnBurst(b.Go.transform.position, Vector3.zero,
                         new Color(1f, 0.72f, 0.35f), 10, 2.2f, 2.6f,
                         0.55f, 0.24f, -7f, 0.85f);
+                    SpawnBurst(b.Go.transform.position + Vector3.up * 0.3f,
+                        Vector3.zero, new Color(1f, 0.72f, 0.85f),
+                        6, 0.7f, 4.2f, 0.70f, 0.20f, -3f, 0.85f);
                     b.Respawn = 6f;
                     b.Go.SetActive(false);
                 }
@@ -594,6 +605,9 @@ namespace KartFamilia
                         SpawnBurst(p.Go.transform.position + Vector3.up * 0.25f,
                             Vector3.zero, new Color(0.55f, 0.95f, 0.60f),
                             10, 2.4f, 3.0f, 0.55f, 0.24f, -8f, 0.85f);
+                        SpawnRing(p.Go.transform.position + Vector3.up * 0.08f,
+                            new Color(0.45f, 0.92f, 0.55f),
+                            1.0f, 3.0f, 0.45f, 0.50f);
                     }
                 }
             }
@@ -645,8 +659,15 @@ namespace KartFamilia
                         new Color(1f, 0.68f, 0.30f), hit ? 14 : 7,
                         2.6f, 2.8f, 0.60f, 0.26f, -7f, 0.90f);
                     if (hit)
+                    {
                         SpawnRing(pr.Go.transform.position + Vector3.down * 0.5f,
                             new Color(1f, 0.66f, 0.25f), 1.0f, 3.2f, 0.45f, 0.55f);
+                        SpawnRing(pr.Go.transform.position + Vector3.down * 0.35f,
+                            new Color(1f, 0.88f, 0.55f), 0.6f, 2.0f, 0.60f, 0.50f);
+                        SpawnBurst(pr.Go.transform.position + Vector3.up * 0.4f,
+                            Vector3.zero, new Color(1f, 0.92f, 0.70f),
+                            6, 1.4f, 3.4f, 0.65f, 0.20f, -5f, 0.85f);
+                    }
                     DestroyTracked(pr.Go, pr.Meshes);
                     _projectiles.RemoveAt(i);
                 }
@@ -811,6 +832,8 @@ namespace KartFamilia
                     // Turbo de aguinha azul: anel azul e gotinhas para tras
                     SpawnRing(kart.transform.position + Vector3.up * 0.10f,
                         new Color(0.30f, 0.68f, 1f), 1.4f, 4.2f, 0.55f, 0.60f);
+                    SpawnRing(kart.transform.position + Vector3.up * 0.22f,
+                        new Color(0.70f, 0.90f, 1f), 0.9f, 2.8f, 0.70f, 0.50f);
                     SpawnBurst(kart.transform.position + Vector3.up * 0.55f,
                         -kart.Forward, new Color(0.45f, 0.78f, 1f),
                         14, 4.5f, 2.2f, 0.60f, 0.24f, -9f, 0.90f);
