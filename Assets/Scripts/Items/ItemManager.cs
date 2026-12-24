@@ -1,0 +1,227 @@
+using System.Collections.Generic;
+using UnityEngine;
+
+namespace KartFamilia
+{
+    public enum ItemKind
+    {
+        None, AguinhaAzul, AguinhaPlanta, Sache, MaoDoAmor, Miado, Cochilo
+    }
+
+    public static class ItemNames
+    {
+        public static string Of(ItemKind k)
+        {
+            switch (k)
+            {
+                case ItemKind.AguinhaAzul: return "Aguinha azul";
+                case ItemKind.AguinhaPlanta: return "Aguinha de planta";
+                case ItemKind.Sache: return "Sachê";
+                case ItemKind.MaoDoAmor: return "Mão do amor";
+                case ItemKind.Miado: return "Miado";
+                case ItemKind.Cochilo: return "Cochilo";
+                default: return "";
+            }
+        }
+    }
+
+    /// <summary>Caixinhas de sache, roleta por posicao e os seis itens customizados.</summary>
+    public class ItemManager : MonoBehaviour
+    {
+        class Box { public GameObject Go; public float Respawn; }
+        class Puddle { public GameObject Go; public KartController Owner; public float Life; }
+        class Projectile
+        {
+            public GameObject Go; public KartController Owner; public KartController Target;
+            public Vector3 Velocity; public float Life;
+        }
+
+        readonly List<Box> _boxes = new List<Box>();
+        readonly List<Puddle> _puddles = new List<Puddle>();
+        readonly List<Projectile> _projectiles = new List<Projectile>();
+        List<KartController> _karts;
+        Transform _root;
+        readonly System.Random _rng = new System.Random(1234);
+
+        public void Init(TrackSpline track, List<KartController> karts, Transform root)
+        {
+            _karts = karts;
+            _root = root;
+            float[] fractions = { 0.10f, 0.28f, 0.46f, 0.64f, 0.82f, 0.95f };
+            foreach (float f in fractions)
+            {
+                for (int i = -1; i <= 1; i++)
+                {
+                    Vector3 p = track.PointAtDistance(track.Length * f, i * 3.6f);
+                    var go = new GameObject("CaixinhaSache");
+                    go.transform.SetParent(root, false);
+                    go.transform.position = p + Vector3.up * 0.85f;
+                    Visuals.Box("Caixa", go.transform, Vector3.zero, new Vector3(1.1f, 1.1f, 1.1f),
+                        new Color(0.98f, 0.62f, 0.20f));
+                    Visuals.Box("Fita", go.transform, Vector3.zero, new Vector3(1.16f, 0.30f, 1.16f),
+                        new Color(0.95f, 0.30f, 0.45f));
+                    Visuals.Sphere("Patinha", go.transform, new Vector3(0f, 0.62f, 0f),
+                        new Vector3(0.55f, 0.22f, 0.55f), Color.white);
+                    _boxes.Add(new Box { Go = go, Respawn = 0f });
+                }
+            }
+        }
+
+        public void Reset()
+        {
+            foreach (var b in _boxes) { b.Respawn = 0f; b.Go.SetActive(true); }
+            foreach (var p in _puddles) Destroy(p.Go);
+            foreach (var p in _projectiles) Destroy(p.Go);
+            _puddles.Clear();
+            _projectiles.Clear();
+        }
+
+        ItemKind RollItem(int position)
+        {
+            // Fortes somam ~2% em 1o, ~32% em 4o, ~68% em 8o (mesma ideia da versao navegador).
+            double strong = position <= 1 ? 0.02 : position == 2 ? 0.10 : position == 3 ? 0.20
+                : position == 4 ? 0.32 : position == 5 ? 0.44 : position == 6 ? 0.55
+                : position == 7 ? 0.63 : 0.68;
+            double r = _rng.NextDouble();
+            if (r < strong)
+            {
+                double s = _rng.NextDouble();
+                return s < 0.37 ? ItemKind.MaoDoAmor : s < 0.67 ? ItemKind.Miado : ItemKind.Cochilo;
+            }
+            double w = _rng.NextDouble();
+            if (position <= 2) return w < 0.65 ? ItemKind.AguinhaPlanta : w < 0.95 ? ItemKind.AguinhaAzul : ItemKind.Sache;
+            return w < 0.38 ? ItemKind.Sache : w < 0.70 ? ItemKind.AguinhaAzul : ItemKind.AguinhaPlanta;
+        }
+
+        public void Tick(float dt, bool racing)
+        {
+            foreach (var b in _boxes)
+            {
+                if (b.Respawn > 0f)
+                {
+                    b.Respawn -= dt;
+                    if (b.Respawn <= 0f) b.Go.SetActive(true);
+                    continue;
+                }
+                b.Go.transform.Rotate(0f, 90f * dt, 0f);
+                b.Go.transform.position += Vector3.up * Mathf.Sin(Time.time * 2.4f + b.Go.transform.position.x) * 0.25f * dt;
+                if (!racing) continue;
+                foreach (var kart in _karts)
+                {
+                    if (kart.Finished || kart.HeldItem != ItemKind.None || kart.ItemRoulette > 0f) continue;
+                    Vector3 d = kart.transform.position - b.Go.transform.position;
+                    d.y = 0f;
+                    if (d.magnitude < 1.7f)
+                    {
+                        kart.HeldItem = RollItem(kart.Position);
+                        kart.ItemRoulette = 0.9f;
+                        b.Respawn = 6f;
+                        b.Go.SetActive(false);
+                        break;
+                    }
+                }
+            }
+
+            for (int i = _puddles.Count - 1; i >= 0; i--)
+            {
+                var p = _puddles[i];
+                p.Life -= dt;
+                if (p.Life <= 0f) { Destroy(p.Go); _puddles.RemoveAt(i); continue; }
+                foreach (var kart in _karts)
+                {
+                    if (kart == p.Owner || kart.IsInvincible || kart.IsSpinning) continue;
+                    Vector3 d = kart.transform.position - p.Go.transform.position;
+                    d.y = 0f;
+                    if (d.magnitude < 1.6f) kart.ApplySpin(1.2f);
+                }
+            }
+
+            for (int i = _projectiles.Count - 1; i >= 0; i--)
+            {
+                var pr = _projectiles[i];
+                pr.Life -= dt;
+                bool dead = pr.Life <= 0f;
+                if (pr.Target != null && !pr.Target.Finished)
+                {
+                    Vector3 to = pr.Target.transform.position + Vector3.up * 0.7f - pr.Go.transform.position;
+                    Vector3 desired = to.normalized * 34f;
+                    pr.Velocity = Vector3.Lerp(pr.Velocity, desired, dt * 3.2f);
+                    if (to.magnitude < 1.8f)
+                    {
+                        pr.Target.ApplySpin(1.3f);
+                        dead = true;
+                    }
+                }
+                pr.Go.transform.position += pr.Velocity * dt;
+                pr.Go.transform.Rotate(0f, 420f * dt, 0f);
+                if (dead) { Destroy(pr.Go); _projectiles.RemoveAt(i); }
+            }
+        }
+
+        KartController RivalAhead(KartController kart)
+        {
+            KartController best = null;
+            float bestGap = float.MaxValue;
+            foreach (var other in _karts)
+            {
+                if (other == kart || other.Finished) continue;
+                float gap = other.TotalProgress - kart.TotalProgress;
+                if (gap > 0f && gap < bestGap) { bestGap = gap; best = other; }
+            }
+            return best;
+        }
+
+        public void UseItem(KartController kart)
+        {
+            if (kart.HeldItem == ItemKind.None || kart.ItemRoulette > 0f) return;
+            ItemKind kind = kart.HeldItem;
+            kart.HeldItem = ItemKind.None;
+            switch (kind)
+            {
+                case ItemKind.AguinhaAzul:
+                    kart.ApplyBoost(2.4f);
+                    break;
+                case ItemKind.AguinhaPlanta:
+                {
+                    Vector3 p = kart.transform.position - kart.Forward * 2.4f;
+                    var go = Visuals.Cylinder("PocaPlanta", _root, p + Vector3.up * 0.06f,
+                        new Vector3(3.0f, 0.08f, 3.0f), new Color(0.35f, 0.80f, 0.45f));
+                    _puddles.Add(new Puddle { Go = go, Owner = kart, Life = 14f });
+                    break;
+                }
+                case ItemKind.Sache:
+                {
+                    var target = RivalAhead(kart);
+                    var go = new GameObject("SacheVoador");
+                    go.transform.SetParent(_root, false);
+                    go.transform.position = kart.transform.position + kart.Forward * 2f + Vector3.up * 0.9f;
+                    Visuals.Box("Sache", go.transform, Vector3.zero, new Vector3(0.85f, 1.05f, 0.28f),
+                        new Color(0.98f, 0.62f, 0.20f));
+                    Visuals.Box("SacheFita", go.transform, new Vector3(0f, 0.45f, 0f),
+                        new Vector3(0.9f, 0.22f, 0.32f), new Color(0.95f, 0.30f, 0.45f));
+                    _projectiles.Add(new Projectile
+                    {
+                        Go = go, Owner = kart, Target = target,
+                        Velocity = kart.Forward * 30f + Vector3.up * 2f, Life = 7f
+                    });
+                    break;
+                }
+                case ItemKind.MaoDoAmor:
+                    kart.ApplyInvincible(7f);
+                    kart.ApplyBoost(0.8f);
+                    break;
+                case ItemKind.Miado:
+                    foreach (var other in _karts)
+                        if (other != kart) other.ApplyShrink(6f);
+                    break;
+                case ItemKind.Cochilo:
+                {
+                    var target = RivalAhead(kart);
+                    if (target != null) target.ApplySleep(2.2f);
+                    else kart.HeldItem = ItemKind.Cochilo; // liderando: guarda
+                    break;
+                }
+            }
+        }
+    }
+}
