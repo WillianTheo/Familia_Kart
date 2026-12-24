@@ -122,9 +122,16 @@ namespace KartFamilia
 
         static Vector2 ToHud(Vector2 screenPos)
         {
-            float scale = HudScale();
-            // Toque/mouse tem origem embaixo; HUD, em cima.
-            return new Vector2(screenPos.x / scale, (Screen.height - screenPos.y) / scale);
+            // Por fracao da tela (nao por escala): com teto de
+            // resolucao de renderizacao, posicao de toque e
+            // Screen.width/height podiam estar em espacos diferentes
+            // e o dedo caia deslocado do botao desenhado (build #9:
+            // tocar em CORRER selecionava o cartao acima). Fracao da
+            // tela mapeia o dedo para o mesmo retangulo logico que o
+            // HUD desenhou, em qualquer resolucao/aspecto.
+            float fx = Screen.width > 0 ? screenPos.x / Screen.width : 0f;
+            float fy = Screen.height > 0 ? screenPos.y / Screen.height : 0f;
+            return new Vector2(fx * HudWidth(), (1f - fy) * HudHeight());
         }
 
         /// <summary>Atualiza os botoes de toque a partir dos dedos na tela.</summary>

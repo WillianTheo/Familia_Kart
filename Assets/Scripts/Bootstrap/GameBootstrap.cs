@@ -243,12 +243,13 @@ namespace KartFamilia
             ApplyQualityTier(0);
             if (mobile)
             {
-                // Limita a resolucao de renderizacao em telas muito densas.
-                float maxDim = 1920f;
-                float scale = Mathf.Min(1f, maxDim / Mathf.Max(Screen.width, Screen.height));
-                if (scale < 1f)
-                    Screen.SetResolution(Mathf.RoundToInt(Screen.width * scale),
-                        Mathf.RoundToInt(Screen.height * scale), true);
+                // SEM teto de resolucao via Screen.SetResolution: na
+                // build #9 ele deslocava o toque na vertical no
+                // Android (tocar em CORRER selecionava o cartao logo
+                // acima, a Eduarda) — posicao de toque/IMGUI e
+                // Screen.width/height caiam em espacos diferentes.
+                // Desempenho quem protege e o QualityGovernor
+                // (MSAA/sombras), nao a resolucao.
                 Screen.sleepTimeout = SleepTimeout.NeverSleep;
                 // Paisagem dos dois lados (virar o celular nao inverte o
                 // jogo de cabeca para baixo nem trava num lado so).

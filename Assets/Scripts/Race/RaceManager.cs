@@ -69,6 +69,21 @@ namespace KartFamilia
         // kart acelerava). Linha pequena no topo durante a corrida;
         // qualquer excecao capturada aparece nela para foto do Willian.
         string _lastError = "";
+        // Toque manual nos menus (build #9: tocar em CORRER selecionava
+        // a Eduarda, o cartao logo acima — o hit-test do IMGUI com
+        // GUI.matrix escalada + teto de resolucao deslocava o toque na
+        // vertical no Android). Agora quem testa o dedo e o Update,
+        // com os MESMOS retangulos logicos que o OnGUI desenhou no
+        // frame anterior e conversao por fracao da tela: desenho e
+        // toque nao tem como divergir. GUI.Button saiu dos menus.
+        enum TapAction { None, Pilot, Difficulty, Sound, Start,
+            Resume, ToMenu }
+        struct TapTarget { public Rect Rect; public TapAction Action;
+            public int Arg; }
+        readonly List<TapTarget> _tapTargets = new List<TapTarget>();
+        float _tapW, _tapH; // tamanho logico do ultimo desenho
+        Vector2 _pointerLogical = new Vector2(-9999f, -9999f);
+        bool _pointerDown;
         float _lastErrorLogTime = -10f; // throttle do LogException
         int _frameCount;
         float _lastDt;
@@ -131,11 +146,22 @@ namespace KartFamilia
             for (int i = 0; i < GridSize; i++)
             {
                 var kart = _karts[i];
-                // Recria o visual com o piloto certo.
-                for (int c = kart.transform.childCount - 1; c >= 0; c--)
-                    Destroy(kart.transform.GetChild(c).gameObject);
-                kart.Init(Roster.All[order[i]], _track, i == 0);
-                kart.name = "Kart_" + kart.Def.Name;
+                try
+                {
+                    // Recria o visual com o piloto certo.
+                    for (int c = kart.transform.childCount - 1; c >= 0; c--)
+                        Destroy(kart.transform.GetChild(c).gameObject);
+                    kart.Init(Roster.All[order[i]], _track, i == 0);
+                    kart.name = "Kart_" + kart.Def.Name;
+                }
+                catch (System.Exception e)
+                {
+                    // Visual de um piloto falhando nao pode impedir a
+                    // corrida: mantem o kart jogavel com o def certo.
+                    NoteError("visual", e);
+                    kart.Def = Roster.All[order[i]];
+                    kart.IsPlayer = i == 0;
+                }
                 if (i == 0) _player = kart;
                 else _ai[kart] = new AiDriver(kart, _track, _gridRng.Next(1, 1000000));
             }
@@ -144,7 +170,10 @@ namespace KartFamilia
 
         void ResetRace()
         {
-            AssignPilots();
+            // Cada etapa isolada: nenhuma falha de montagem pode deixar
+            // o CORRER sem efeito (build #9 nao entrava na corrida).
+            try { AssignPilots(); }
+            catch (System.Exception e) { NoteError("grade", e); }
             for (int i = 0; i < GridSize; i++)
             {
                 int row = i / 2;
@@ -156,21 +185,23 @@ namespace KartFamilia
                 _karts[i].ControlsLocked = true;
                 _karts[i].PaceFactor = 1f;
             }
-            _items.Reset();
-            UpdatePositions();
-            _camera.Snap();
+            try { _items.Reset(); }
+            catch (System.Exception e) { NoteError("itens-reset", e); }
+            try { UpdatePositions(); }
+            catch (System.Exception e) { NoteError("posicoes", e); }
+            try { _camera.Snap(); }
+            catch (System.Exception e) { NoteError("camera", e); }
             _paused = false;
             // Audio tambem sai da pausa: sair pela pausa para o menu
             // deixava motor/musica abafados na corrida seguinte.
             try { GameAudio.SetPaused(false); } catch { }
-            _lastError = ""; // banner de erro nao vaza p/ a proxima corrida
             _lastErrorLogTime = -10f;
             _goTimer = 0f;
             // Nada da corrida anterior vaza para o menu/proxima corrida:
             // musica de ultima volta (um semitom acima) tocava no menu se
             // o jogador saisse pela pausa na ultima volta, e o banner/
             // avisos de volta e posicao herdavam o estado velho.
-            GameAudio.SetFinalLapMusic(false);
+            try { GameAudio.SetFinalLapMusic(false); } catch { }
             _hudLastLap = 1;
             _finalLapBannerUntil = 0f;
             _lapBannerText = "";
@@ -188,9 +219,13 @@ namespace KartFamilia
 
         void StartRace()
         {
-            ResetRace();
+            _lastError = "";
+            try { ResetRace(); }
+            catch (System.Exception e) { NoteError("largada", e); }
             // Largada nunca nasce pausada nem com o tempo congelado,
-            // venha o jogador do menu, do resultado ou da pausa.
+            // venha o jogador do menu, do resultado ou da pausa. O
+            // estado muda SEMPRE: mesmo se a montagem falhou, o
+            // jogador entra na contagem e o erro aparece na tela.
             _paused = false;
             Time.timeScale = 1f;
             _state = RaceState.Countdown;
@@ -198,9 +233,109 @@ namespace KartFamilia
             _lastCountdown = 99;
             _prevLap = 1;
             _prevPosition = 1;
-            GameAudio.PlayUiConfirm();
-            GameAudio.StopMusic();
-            GameAudio.StartEngine();
+            _tapTargets.Clear();
+            try
+            {
+                GameAudio.PlayUiConfirm();
+                GameAudio.StopMusic();
+                GameAudio.StartEngine();
+            }
+            catch (System.Exception e) { NoteError("audio-largada", e); }
+        }
+
+        // Converte posicao de tela (origem embaixo) para o espaco
+        // logico do HUD por FRACAO da tela: imune a escala do
+        // GUI.matrix e a teto de resolucao de renderizacao.
+        Vector2 ScreenToLogical(Vector2 screenPos)
+        {
+            float w = _tapW > 0f ? _tapW : PlayerInputReader.HudWidth();
+            float h = _tapH > 0f ? _tapH : PlayerInputReader.HudHeight();
+            float fx = Screen.width > 0 ? screenPos.x / Screen.width : 0f;
+            float fy = Screen.height > 0 ? screenPos.y / Screen.height : 0f;
+            return new Vector2(fx * w, (1f - fy) * h);
+        }
+
+        void RegisterTap(Rect rect, TapAction action, int arg)
+        {
+            _tapTargets.Add(new TapTarget
+                { Rect = rect, Action = action, Arg = arg });
+        }
+
+        // Chamado no Update: toque que COMECA dentro de um alvo do
+        // menu/pausa/resultado dispara na hora (sem esperar soltar).
+        void PollMenuTaps()
+        {
+            _pointerDown = false;
+            Vector2? tap = null;
+            for (int i = 0; i < Input.touchCount; i++)
+            {
+                Touch t = Input.GetTouch(i);
+                if (t.phase == TouchPhase.Ended
+                    || t.phase == TouchPhase.Canceled) continue;
+                _pointerLogical = ScreenToLogical(t.position);
+                _pointerDown = true;
+                if (t.phase == TouchPhase.Began) tap = _pointerLogical;
+            }
+            if (Input.touchCount == 0)
+            {
+                _pointerLogical = ScreenToLogical(Input.mousePosition);
+                _pointerDown = Input.GetMouseButton(0);
+                if (Input.GetMouseButtonDown(0)) tap = _pointerLogical;
+            }
+            // Teclado/controle tambem largam: Enter/Espaco/A no menu
+            // ou resultado, sem depender de toque nenhum.
+            if ((_state == RaceState.Menu || _state == RaceState.Finished)
+                && !_paused
+                && (Input.GetKeyDown(KeyCode.Return)
+                    || Input.GetKeyDown(KeyCode.Space)
+                    || Input.GetKeyDown(KeyCode.JoystickButton0)))
+            {
+                StartRace();
+                return;
+            }
+            if (tap == null || _tapTargets.Count == 0) return;
+            // Ultimo desenhado = por cima: testa de tras para frente.
+            for (int i = _tapTargets.Count - 1; i >= 0; i--)
+            {
+                var target = _tapTargets[i];
+                if (!target.Rect.Contains(tap.Value)) continue;
+                try { DoTapAction(target); }
+                catch (System.Exception e) { NoteError("toque-menu", e); }
+                return;
+            }
+        }
+
+        void DoTapAction(TapTarget target)
+        {
+            switch (target.Action)
+            {
+                case TapAction.Pilot:
+                    _selectedPilot = target.Arg;
+                    GameAudio.PlayUiMove();
+                    break;
+                case TapAction.Difficulty:
+                    _difficulty = DiffOptions[target.Arg];
+                    GameAudio.PlayUiMove();
+                    break;
+                case TapAction.Sound:
+                    GameAudio.ToggleMuted();
+                    break;
+                case TapAction.Start:
+                    StartRace();
+                    break;
+                case TapAction.Resume:
+                    SetPaused(false);
+                    break;
+                case TapAction.ToMenu:
+                    SetPaused(false);
+                    GameAudio.PlayUiBack();
+                    GameAudio.StopEngine();
+                    GameAudio.StartMenuMusic();
+                    _state = RaceState.Menu;
+                    _tapTargets.Clear();
+                    ResetRace();
+                    break;
+            }
         }
 
         void SetPaused(bool paused)
@@ -262,6 +397,11 @@ namespace KartFamilia
             // teto de 1/30 impede teleporte apos soluco/segundo plano.
             float dt = Mathf.Min(Time.unscaledDeltaTime, 1f / 30f);
             _lastDt = dt;
+            // Menus respondem ao dedo aqui, nao no IMGUI (ver
+            // _tapTargets). Antes da pausa retornar: o menu de pausa
+            // precisa do toque com o jogo pausado.
+            try { PollMenuTaps(); }
+            catch (System.Exception e) { NoteError("toque-menu", e); }
 
             // Cura de dessincronia: se o timeScale ficou em 0 sem o
             // jogo estar pausado (build #3: contagem travada no "3"
@@ -950,20 +1090,20 @@ namespace KartFamilia
                 WithAlpha(Gold, 0.85f * (1f - e)));
         }
 
-        static bool Hovering(Rect rect)
+        bool Hovering(Rect rect)
         {
-            return rect.Contains(Event.current.mousePosition);
+            return rect.Contains(_pointerLogical);
         }
 
-        // Botao pilula: sombra + fundo arredondado + texto; o clique e um
-        // GUI.Button invisivel por cima (mesmo comportamento de sempre).
-        bool PillButton(Rect rect, string text, Color bg, Color fg, GUIStyle style)
+        // Botao pilula: sombra + fundo arredondado + texto; o toque e
+        // registrado como alvo manual (PollMenuTaps no Update), nunca
+        // GUI.Button (hit-test do IMGUI deslocava no Android).
+        void PillButton(Rect rect, string text, Color bg, Color fg,
+            GUIStyle style, TapAction action, int arg = 0)
         {
+            RegisterTap(rect, action, arg);
             bool hover = Hovering(rect);
-            // Pressionado (mouse ou dedo): afunda 2px e escurece; o
-            // clique continua sendo o GUI.Button invisivel no rect
-            // original, entao nenhum comportamento muda.
-            bool pressed = hover && Input.GetMouseButton(0);
+            bool pressed = hover && _pointerDown;
             Rect r = pressed
                 ? new Rect(rect.x, rect.y + 2f, rect.width, rect.height)
                 : hover
@@ -979,7 +1119,6 @@ namespace KartFamilia
             GUI.contentColor = fg;
             GUI.Label(r, text, style);
             GUI.contentColor = old;
-            return GUI.Button(rect, GUIContent.none, _invisible);
         }
 
         void OnGUI()
@@ -990,6 +1129,12 @@ namespace KartFamilia
             GUI.matrix = Matrix4x4.TRS(Vector3.zero, Quaternion.identity, Vector3.one * scale);
             float w = Screen.width / scale;
             float h = Screen.height / scale;
+            _tapW = w; _tapH = h;
+            // Alvos de toque sao os desenhados NESTE frame; o Update
+            // testa o dedo contra eles. Limpar so no Repaint para nao
+            // apagar entre eventos do IMGUI no mesmo frame.
+            if (Event.current.type == EventType.Repaint)
+                _tapTargets.Clear();
 
             // Transicao (so desenho): qualquer troca de tela dispara
             // o veu; entrar em Racing e mais leve/curto para nao
@@ -1012,7 +1157,11 @@ namespace KartFamilia
                     _resultsShownAt = _uiTransStart;
             }
 
-            if (_state == RaceState.Menu) DrawMenu(w, h);
+            if (_state == RaceState.Menu)
+            {
+                DrawMenu(w, h);
+                DrawErrorBar(w, h);
+            }
             else
             {
                 if (_state != RaceState.Finished)
@@ -1146,10 +1295,9 @@ namespace KartFamilia
                 GUI.Label(new Rect(x0, 16f + s.y, 252f, 42f),
                     "Circuito do Quintal", _smallCenter);
             }
-            if (PillButton(new Rect(x0 + gridW - 196f, 16f + s.y, 196f, 42f),
+            PillButton(new Rect(x0 + gridW - 196f, 16f + s.y, 196f, 42f),
                 GameAudio.Muted ? "Som: desligado" : "Som: ligado",
-                TealDark, CreamText, _button))
-                GameAudio.ToggleMuted();
+                TealDark, CreamText, _button, TapAction.Sound);
 
             // Grade de pilotos: 4x3 ocupando o miolo da tela
             float gridY = 108f + s.y;
@@ -1174,8 +1322,7 @@ namespace KartFamilia
                     cell.center.y - cell.height * pop * 0.5f,
                     cell.width * pop, cell.height * pop);
                 DrawPilotCard(rect, def, selected);
-                if (GUI.Button(cell, GUIContent.none, _invisible))
-                { _selectedPilot = i; GameAudio.PlayUiMove(); }
+                RegisterTap(cell, TapAction.Pilot, i);
             }
 
             // Rodape: dificuldade segmentada a esquerda, CORRER a direita
@@ -1191,9 +1338,8 @@ namespace KartFamilia
             {
                 var rect = new Rect(segX + i * segW, yF, segW - 6f, 52f);
                 bool active = _difficulty == diffs[i];
-                if (PillButton(rect, "", active ? Gold : TealMid,
-                    CreamText, _button))
-                { _difficulty = diffs[i]; GameAudio.PlayUiMove(); }
+                PillButton(rect, "", active ? Gold : TealMid,
+                    CreamText, _button, TapAction.Difficulty, i);
                 Color old = GUI.contentColor;
                 GUI.contentColor = active ? InkDark : CreamText;
                 GUI.Label(new Rect(rect.x, rect.y + 3f, rect.width, 30f),
@@ -1223,8 +1369,8 @@ namespace KartFamilia
             // Aro dourado: o botao principal e o trofeu do menu.
             DrawRound(new Rect(startDraw.x - 5f, startDraw.y - 5f,
                 startDraw.width + 10f, startDraw.height + 10f), Gold);
-            if (PillButton(startDraw, "CORRER!", GoGreen, CreamText, _startBtn))
-                StartRace();
+            PillButton(startDraw, "CORRER!", GoGreen, CreamText,
+                _startBtn, TapAction.Start);
             float hintW = Mathf.Min(900f, w - margin * 2f);
             var hint = new Rect((w - hintW) / 2f, h - 36f - s.w, hintW, 28f);
             DrawRound(hint, new Color(TealDark.r, TealDark.g, TealDark.b, 0.72f));
@@ -1692,6 +1838,17 @@ namespace KartFamilia
         // Linha de diagnostico (ligada nesta build): estado, relogio,
         // entrada e velocidade numa foto so. Sai quando o Willian
         // confirmar a corrida andando no aparelho.
+        // Erro visivel tambem no menu: falha ao largar nunca mais e
+        // um botao que "nao faz nada" sem explicacao.
+        void DrawErrorBar(float w, float h)
+        {
+            if (string.IsNullOrEmpty(_lastError)) return;
+            float errW = Mathf.Min(880f, w - 24f);
+            var er = new Rect((w - errW) * 0.5f, h - 76f, errW, 30f);
+            DrawRound(er, new Color(0.55f, 0.08f, 0.08f, 0.92f));
+            GUI.Label(er, "ERRO " + _lastError, _dbg);
+        }
+
         void DrawDebugLine(float w, float h)
         {
             if (_player == null) return;
@@ -1907,17 +2064,11 @@ namespace KartFamilia
 
             float btnY = y + ph - 78f;
             float btnW = (pw - 72f) * 0.5f;
-            if (PillButton(new Rect(x + 28f, btnY, btnW, 56f),
-                "Correr de novo", GoGreen, CreamText, _button)) StartRace();
-            if (PillButton(new Rect(x + pw - 28f - btnW, btnY, btnW, 56f),
-                "Menu", TealMid, CreamText, _button))
-            {
-                GameAudio.PlayUiBack();
-                GameAudio.StopEngine();
-                GameAudio.StartMenuMusic();
-                _state = RaceState.Menu;
-                ResetRace();
-            }
+            PillButton(new Rect(x + 28f, btnY, btnW, 56f),
+                "Correr de novo", GoGreen, CreamText, _button,
+                TapAction.Start);
+            PillButton(new Rect(x + pw - 28f - btnW, btnY, btnW, 56f),
+                "Menu", TealMid, CreamText, _button, TapAction.ToMenu);
         }
 
         void DrawPause(float w, float h)
@@ -1946,25 +2097,14 @@ namespace KartFamilia
                     + " · " + ((int)_difficulty) + "cc", _subtitleInk);
             }
             float bw = pw - 72f;
-            if (PillButton(new Rect(x + 36f, y + 132f, bw, 58f),
-                "Continuar", GoGreen, CreamText, _button))
-            {
-                SetPaused(false);
-            }
-            if (PillButton(new Rect(x + 36f, y + 206f, bw, 58f),
-                "Menu", TealMid, CreamText, _button))
-            {
-                SetPaused(false);
-                GameAudio.PlayUiBack();
-                GameAudio.StopEngine();
-                GameAudio.StartMenuMusic();
-                _state = RaceState.Menu;
-                ResetRace();
-            }
-            if (PillButton(new Rect(x + 36f, y + 280f, bw, 58f),
+            PillButton(new Rect(x + 36f, y + 132f, bw, 58f),
+                "Continuar", GoGreen, CreamText, _button,
+                TapAction.Resume);
+            PillButton(new Rect(x + 36f, y + 206f, bw, 58f),
+                "Menu", TealMid, CreamText, _button, TapAction.ToMenu);
+            PillButton(new Rect(x + 36f, y + 280f, bw, 58f),
                 GameAudio.Muted ? "Som: desligado" : "Som: ligado",
-                BarTrack, InkDark, _button))
-                GameAudio.ToggleMuted();
+                BarTrack, InkDark, _button, TapAction.Sound);
             Color old = GUI.contentColor;
             GUI.contentColor = TealInk;
             GUI.Label(new Rect(x, y + ph - 44f, pw, 28f),
