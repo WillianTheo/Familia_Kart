@@ -18,6 +18,9 @@ namespace KartFamilia
         static readonly Dictionary<string, Mesh> ConeCache = new Dictionary<string, Mesh>();
         static readonly Dictionary<string, Material> TexturedCache = new Dictionary<string, Material>();
         static readonly Dictionary<string, Texture2D> TextureCache = new Dictionary<string, Texture2D>();
+        static readonly Dictionary<Color, Material> ChromeCache = new Dictionary<Color, Material>();
+        static readonly Dictionary<Color, Material> RubberCache = new Dictionary<Color, Material>();
+        static readonly Dictionary<Color, Material> TranslucentCache = new Dictionary<Color, Material>();
         static readonly Dictionary<string, Mesh> RoundedBoxCache = new Dictionary<string, Mesh>();
         static Mesh _sphereMesh;
         static Shader _shader;
@@ -132,6 +135,10 @@ namespace KartFamilia
             // 0.24 le como vinil fosco de brinquedo; acima disso o sol
             // quente lava a cor das copas/paredes viradas para ele.
             m.SetFloat("_Glossiness", 0.24f);
+            // Rugosidade variada por ruido: o reflexo do sol quebra em
+            // manchas macias em vez de veu plastico uniforme (truque
+            // anti-plastico do reel, sem mudar a cor pastel).
+            ApplySurfaceMaps(m, null, 0f, 0f, 0.24f, 0.55f, "MatBase");
             m.enableInstancing = true;
             Cache[color] = m;
             return m;
@@ -151,6 +158,7 @@ namespace KartFamilia
             // definido, mas sem virar espelho no celular).
             m.SetFloat("_Metallic", 0f);
             m.SetFloat("_Glossiness", 0.78f);
+            ApplySurfaceMaps(m, null, 0f, 0f, 0.78f, 0.22f, "Verniz");
             m.enableInstancing = true;
             GlossyCache[color] = m;
             return m;
@@ -237,11 +245,15 @@ namespace KartFamilia
         /// textura+cor+escala+brilho; texturas tem no maximo 128px.
         /// </summary>
         public static Material Textured(Color color, Texture2D tex,
-            float glossiness, float scaleX = 1f, float scaleY = 1f)
+            float glossiness, float scaleX = 1f, float scaleY = 1f,
+            Texture2D bump = null, float bumpScale = 0f,
+            float glossVariation = 0f, float emissive = 0f)
         {
             if (tex == null) return Mat(color);
             string key = tex.name + "|" + color.r + "|" + color.g + "|" + color.b
-                + "|" + glossiness + "|" + scaleX + "|" + scaleY;
+                + "|" + glossiness + "|" + scaleX + "|" + scaleY
+                + "|" + (bump != null ? bump.name : "-") + "|" + bumpScale
+                + "|" + glossVariation + "|" + emissive;
             Material m;
             if (TexturedCache.TryGetValue(key, out m) && m != null) return m;
             m = new Material(Std);
@@ -250,6 +262,16 @@ namespace KartFamilia
             m.mainTextureScale = new Vector2(scaleX, scaleY);
             m.SetFloat("_Metallic", 0f);
             m.SetFloat("_Glossiness", glossiness);
+            if (bump != null || glossVariation > 0f)
+                ApplySurfaceMaps(m, bump, bumpScale, 0f, glossiness,
+                    glossVariation, tex.name);
+            if (bump != null)
+                m.SetTextureScale("_BumpMap", new Vector2(scaleX, scaleY));
+            if (emissive > 0f)
+            {
+                m.EnableKeyword("_EMISSION");
+                m.SetColor("_EmissionColor", color * emissive);
+            }
             m.enableInstancing = true;
             TexturedCache[key] = m;
             return m;
@@ -260,31 +282,31 @@ namespace KartFamilia
         {
             // UV do cone da a volta inteira (u 0..1): 8 repeticoes =
             // telhas legiveis sem virar ruido de longe.
-            return Textured(color, RoofTexture(), 0.72f, 8f, 3f);
+            return Textured(color, RoofTexture(), 0.72f, 8f, 3f, RoofNormal(), 0.55f, 0.30f);
         }
 
         /// <summary>Madeira pintada com tabuas e veio sutil.</summary>
         public static Material WoodMat(Color color, float repeatX = 1f)
         {
-            return Textured(color, WoodTexture(), 0.30f, repeatX, 1f);
+            return Textured(color, WoodTexture(), 0.30f, repeatX, 1f, WoodNormal(), 0.45f, 0.45f);
         }
 
         /// <summary>Pedra de maquete: blocos arredondados com junta.</summary>
         public static Material StoneMat(Color color, float repeatX = 2f)
         {
-            return Textured(color, StoneTexture(), 0.18f, repeatX, 1f);
+            return Textured(color, StoneTexture(), 0.18f, repeatX, 1f, StoneNormal(), 0.80f, 0.50f);
         }
 
         /// <summary>Parede rebocada pastel, so um grao de tinta.</summary>
         public static Material StuccoMat(Color color, float repeatX = 3f)
         {
-            return Textured(color, StuccoTexture(), 0.22f, repeatX, 1.5f);
+            return Textured(color, StuccoTexture(), 0.22f, repeatX, 1.5f, StuccoNormal(), 0.30f, 0.50f);
         }
 
         /// <summary>Copa de arvore/arbusto com pontinhos de folha.</summary>
         public static Material CanopyMat(Color color)
         {
-            var m = Textured(color, LeafTexture(), 0.20f, 2f, 2f);
+            var m = Textured(color, LeafTexture(), 0.20f, 2f, 2f, LeafNormal(), 0.50f, 0.55f, 0.10f);
             // Balanco de folhagem sem vertice nem renderer novo: o UV da
             // textura de folhinhas oscila um fio (amplitude 0.006, periodo
             // ~11s) em TODAS as copas/cercas vivas daquele verde de uma
@@ -293,6 +315,231 @@ namespace KartFamilia
             // material; o animador ignora duplicado).
             float phase = (color.r * 7.3f + color.g * 13.1f + color.b * 3.7f) % 6.283f;
             MaterialAnimator.RegisterUvSway(m, 0.006f, 0.55f, phase);
+            return m;
+        }
+
+
+        // ---- Passada 5: tecnicas do reel, versao diorama ----
+        // Ruido procedural multi-oitava (value noise periodico, sem
+        // costura), normal maps gerados de altura em codigo e mapa de
+        // rugosidade (metallic/smoothness) variado por ruido. Tudo
+        // textura pequena gerada na hora, zero asset, zero shader novo:
+        // so variantes do Standard (_NORMALMAP/_METALLICGLOSSMAP), com
+        // keep-alives em Resources para nenhuma variante ser removida
+        // do build (licao da tela preta).
+
+        /// <summary>Value noise periodico 0..1: costura invisivel ao repetir.</summary>
+        static float ValueNoise(float x, float y, int period, int seed)
+        {
+            int ix = Mathf.FloorToInt(x), iy = Mathf.FloorToInt(y);
+            float fx = x - ix, fy = y - iy;
+            float sx = fx * fx * (3f - 2f * fx);
+            float sy = fy * fy * (3f - 2f * fy);
+            int x0 = ((ix % period) + period) % period;
+            int y0 = ((iy % period) + period) % period;
+            int x1 = (x0 + 1) % period, y1 = (y0 + 1) % period;
+            float a = CellHash(x0, y0, seed), b = CellHash(x1, y0, seed);
+            float c = CellHash(x0, y1, seed), d = CellHash(x1, y1, seed);
+            return Mathf.Lerp(Mathf.Lerp(a, b, sx), Mathf.Lerp(c, d, sx), sy);
+        }
+
+        /// <summary>Ruido fractal: oitavas dobrando frequencia, metade da amplitude.</summary>
+        public static float Fbm(float u, float v, int basePeriod, int octaves, int seed)
+        {
+            float sum = 0f, amp = 0.5f, norm = 0f;
+            int period = basePeriod;
+            for (int o = 0; o < octaves; o++)
+            {
+                sum += ValueNoise(u * period, v * period, period, seed + o * 101) * amp;
+                norm += amp;
+                amp *= 0.5f;
+                period *= 2;
+            }
+            return sum / norm;
+        }
+
+        /// <summary>Textura de ruido quase-branca entre low e high (multiplicador).</summary>
+        public static Texture2D NoiseTexture(string name, int size, int seed,
+            int basePeriod, int octaves, float low, float high)
+        {
+            Texture2D tex;
+            if (TextureCache.TryGetValue(name, out tex) && tex != null) return tex;
+            tex = new Texture2D(size, size);
+            tex.name = name;
+            for (int y = 0; y < size; y++)
+                for (int x = 0; x < size; x++)
+                {
+                    float n = Fbm(x / (float)size, y / (float)size,
+                        basePeriod, octaves, seed);
+                    float v = Mathf.Lerp(low, high, n);
+                    tex.SetPixel(x, y, new Color(v, v, v));
+                }
+            tex.Apply();
+            tex.wrapMode = TextureWrapMode.Repeat;
+            tex.filterMode = FilterMode.Bilinear;
+            tex.anisoLevel = 8;
+            TextureCache[name] = tex;
+            return tex;
+        }
+
+        /// <summary>
+        /// Normal map gerado de uma funcao de altura (gradiente com
+        /// wrap, entao repete sem costura). Espaco tangente padrao do
+        /// Unity (verde para cima). strength controla o relevo.
+        /// </summary>
+        public static Texture2D NormalTexture(string name, int size,
+            System.Func<int, int, float> height, float strength)
+        {
+            Texture2D tex;
+            if (TextureCache.TryGetValue(name, out tex) && tex != null) return tex;
+            tex = new Texture2D(size, size);
+            tex.name = name;
+            for (int y = 0; y < size; y++)
+                for (int x = 0; x < size; x++)
+                {
+                    float dx = (height((x + 1) % size, y)
+                        - height((x + size - 1) % size, y)) * strength;
+                    float dy = (height(x, (y + 1) % size)
+                        - height(x, (y + size - 1) % size)) * strength;
+                    var n = new Vector3(-dx, -dy, 1f).normalized;
+                    tex.SetPixel(x, y, new Color(
+                        n.x * 0.5f + 0.5f, n.y * 0.5f + 0.5f, n.z * 0.5f + 0.5f));
+                }
+            tex.Apply();
+            tex.wrapMode = TextureWrapMode.Repeat;
+            tex.filterMode = FilterMode.Bilinear;
+            tex.anisoLevel = 4;
+            TextureCache[name] = tex;
+            return tex;
+        }
+
+        /// <summary>Normal de ruido fractal (asfalto, terra, grama, agua).</summary>
+        public static Texture2D NoiseNormalTexture(string name, int size,
+            int seed, int basePeriod, int octaves, float strength)
+        {
+            return NormalTexture(name, size,
+                (x, y) => Fbm(x / (float)size, y / (float)size,
+                    basePeriod, octaves, seed), strength);
+        }
+
+        // Mapa metallic/smoothness do Standard: R = metallic,
+        // A = smoothness. A rugosidade varia com ruido fractal em
+        // volta do valor base: e o que mata o "plastico uniforme".
+        static Texture2D MetallicGlossTexture(string key, float metallic,
+            float gloss, float variation)
+        {
+            string name = "Rugosidade|" + key + "|" + metallic + "|" + gloss
+                + "|" + variation;
+            Texture2D tex;
+            if (TextureCache.TryGetValue(name, out tex) && tex != null) return tex;
+            const int size = 128;
+            int seed = 17;
+            foreach (char ch in key) seed = seed * 31 + ch;
+            tex = new Texture2D(size, size, TextureFormat.ARGB32, false);
+            tex.name = name;
+            for (int y = 0; y < size; y++)
+                for (int x = 0; x < size; x++)
+                {
+                    float n = Fbm(x / (float)size, y / (float)size, 4, 4, seed);
+                    float smooth = Mathf.Clamp01(gloss
+                        * (1f - variation * 0.5f + variation * n));
+                    tex.SetPixel(x, y, new Color(metallic, 0f, 0f, smooth));
+                }
+            tex.Apply();
+            tex.wrapMode = TextureWrapMode.Repeat;
+            tex.filterMode = FilterMode.Bilinear;
+            tex.anisoLevel = 4;
+            TextureCache[name] = tex;
+            return tex;
+        }
+
+        /// <summary>
+        /// Aplica normal map e/ou rugosidade variada a um material
+        /// Standard qualquer (tambem os montados a mao na pista/agua).
+        /// Com mapa de rugosidade, _Glossiness vira multiplicador 1 e
+        /// o valor absoluto mora no alfa do mapa.
+        /// </summary>
+        public static void ApplySurfaceMaps(Material m, Texture2D bump,
+            float bumpScale, float metallic, float gloss,
+            float glossVariation, string key)
+        {
+            if (m == null) return;
+            if (bump != null)
+            {
+                m.SetTexture("_BumpMap", bump);
+                m.SetFloat("_BumpScale", bumpScale);
+                m.EnableKeyword("_NORMALMAP");
+            }
+            if (glossVariation > 0f)
+            {
+                m.SetTexture("_MetallicGlossMap",
+                    MetallicGlossTexture(key, metallic, gloss, glossVariation));
+                m.EnableKeyword("_METALLICGLOSSMAP");
+                m.SetFloat("_Metallic", 1f); // multiplicador do mapa
+                m.SetFloat("_Glossiness", 1f);
+            }
+            else
+            {
+                m.SetFloat("_Metallic", metallic);
+                m.SetFloat("_Glossiness", gloss);
+            }
+        }
+
+        /// <summary>Cromo/metal polido de brinquedo (aro, escapamento, sininho).</summary>
+        public static Material Chrome(Color color)
+        {
+            Material m;
+            if (ChromeCache.TryGetValue(color, out m) && m != null) return m;
+            m = new Material(Std);
+            m.color = color;
+            ApplySurfaceMaps(m, null, 0f, 0.85f, 0.92f, 0.15f, "Cromo");
+            m.enableInstancing = true;
+            ChromeCache[color] = m;
+            return m;
+        }
+
+        /// <summary>Borracha de pneu: fosca de verdade, sulco em normal map.</summary>
+        public static Material Rubber(Color color)
+        {
+            Material m;
+            if (RubberCache.TryGetValue(color, out m) && m != null) return m;
+            m = new Material(Std);
+            m.color = color;
+            // Sulcos diagonais ao redor da banda (UV do cilindro da a
+            // volta no U): altura em dente de serra desencontrado.
+            var tread = NormalTexture("SulcoPneuNormal", 128, (x, y) =>
+            {
+                int band = ((x + (y / 32) * 8) % 32);
+                float h = band < 16 ? band / 16f : 1f - (band - 16) / 16f;
+                return h * 0.7f + Fbm(x / 128f, y / 128f, 8, 3, 91) * 0.3f;
+            }, 1.6f);
+            ApplySurfaceMaps(m, tread, 0.7f, 0f, 0.07f, 0.60f, "Borracha");
+            m.mainTextureScale = new Vector2(6f, 1f);
+            m.SetTextureScale("_BumpMap", new Vector2(6f, 1f));
+            m.enableInstancing = true;
+            RubberCache[color] = m;
+            return m;
+        }
+
+        /// <summary>
+        /// Transluzido barato (bandeirola, bandeira): emissivo leve na
+        /// propria cor + dois lados desenhados imitam a luz atravessando
+        /// o tecido contra o sol, sem shader de SSS. O emissivo e
+        /// contido para nao virar neon no diorama pastel.
+        /// </summary>
+        public static Material Translucent(Color color)
+        {
+            Material m;
+            if (TranslucentCache.TryGetValue(color, out m) && m != null) return m;
+            m = new Material(Std);
+            m.color = color;
+            m.SetFloat("_Metallic", 0f);
+            m.SetFloat("_Glossiness", 0.30f);
+            m.SetInt("_Cull", 0); // desenha os dois lados do tecido
+            m.EnableKeyword("_EMISSION");
+            m.SetColor("_EmissionColor", color * 0.22f);
+            m.enableInstancing = true;
+            TranslucentCache[color] = m;
             return m;
         }
 
@@ -344,6 +591,18 @@ namespace KartFamilia
             });
         }
 
+        static Texture2D RoofNormal()
+        {
+            return NormalTexture("TelhasNormal", 128, (x, y) =>
+            {
+                int row = y / 16;
+                int inRow = y % 16;
+                float h = inRow / 16f; // sobe ate a fileira seguinte
+                if ((x + (row % 2) * 8) % 16 == 0) h -= 0.35f;
+                return h + CellHash((x + (row % 2) * 8) / 16, row, 11) * 0.12f;
+            }, 2.2f);
+        }
+
         static Texture2D WoodTexture()
         {
             // Tabuas horizontais com veio senoidal e um nozinho raro.
@@ -359,6 +618,17 @@ namespace KartFamilia
                     && (y % 16) > 5 && (y % 16) < 11) v *= 0.88f; // no
                 return v;
             });
+        }
+
+        static Texture2D WoodNormal()
+        {
+            return NormalTexture("MadeiraNormal", 128, (x, y) =>
+            {
+                float grain = Mathf.Sin((y + Mathf.Sin(x * 0.11f) * 2.2f) * 1.35f);
+                float h = 0.5f + grain * 0.18f;
+                if (y % 32 < 2) h -= 0.45f;
+                return h;
+            }, 1.8f);
         }
 
         static Texture2D StoneTexture()
@@ -379,6 +649,20 @@ namespace KartFamilia
             });
         }
 
+        static Texture2D StoneNormal()
+        {
+            return NormalTexture("PedraNormal", 128, (x, y) =>
+            {
+                int row = y / 32;
+                int lx = (x + (row % 2) * 32) % 64;
+                int ly = y % 32;
+                float edge = Mathf.Min(Mathf.Min(lx, 63 - lx),
+                    Mathf.Min(ly, 31 - ly));
+                float h = Mathf.Clamp01(edge / 7f); // bloco abaulado
+                return h * 0.85f + Fbm(x / 128f, y / 128f, 8, 3, 43) * 0.15f;
+            }, 2.6f);
+        }
+
         static Texture2D StuccoTexture()
         {
             // Grao finissimo de tinta/reboco: quebra o plastico
@@ -389,6 +673,11 @@ namespace KartFamilia
                 float grain = CellHash(x, y, 59);
                 return 0.965f + blotch * 0.045f + grain * 0.025f;
             });
+        }
+
+        static Texture2D StuccoNormal()
+        {
+            return NoiseNormalTexture("RebocoNormal", 128, 53, 6, 4, 4f);
         }
 
         static Texture2D LeafTexture()
@@ -404,6 +693,19 @@ namespace KartFamilia
                 if (CellHash(x, y, 73) > 0.985f) v *= 0.82f;
                 return v;
             });
+        }
+
+        static Texture2D LeafNormal()
+        {
+            // Cachinhos abaulados: cada celula de folha vira uma
+            // bolhazinha de relevo, como copa de maquete esculpida.
+            return NormalTexture("FolhasNormal", 128, (x, y) =>
+            {
+                float cell = CellHash(x / 8, y / 8, 67);
+                float lx = (x % 8) / 8f - 0.5f, ly = (y % 8) / 8f - 0.5f;
+                float dome = Mathf.Clamp01(1f - (lx * lx + ly * ly) * 3.2f);
+                return cell * 0.45f + dome * 0.55f;
+            }, 2.0f);
         }
 
         /// <summary>
@@ -504,6 +806,7 @@ namespace KartFamilia
             if (mesh.uv != null && mesh.uv.Length > 0) layout |= 1;
             if (mesh.normals != null && mesh.normals.Length > 0) layout |= 2;
             if (mesh.colors != null && mesh.colors.Length > 0) layout |= 4;
+            if (mesh.tangents != null && mesh.tangents.Length > 0) layout |= 8;
             cache[mesh] = layout;
             return layout;
         }
@@ -758,6 +1061,7 @@ namespace KartFamilia
             mesh.SetNormals(normals);
             mesh.SetUVs(0, uvs);
             mesh.SetTriangles(tris, 0);
+            mesh.RecalculateTangents(); // normal map pede tangentes
             mesh.RecalculateBounds();
             RoundedBoxCache[key] = mesh;
             return mesh;
@@ -844,6 +1148,7 @@ namespace KartFamilia
             mesh.SetNormals(normals);
             mesh.SetUVs(0, uvs);
             mesh.SetTriangles(tris, 0);
+            mesh.RecalculateTangents(); // normal map pede tangentes
             mesh.RecalculateBounds();
             _sphereMesh = mesh;
             return mesh;
@@ -924,6 +1229,7 @@ namespace KartFamilia
             mesh.SetNormals(normals);
             mesh.SetUVs(0, uvs);
             mesh.SetTriangles(tris, 0);
+            mesh.RecalculateTangents(); // normal map pede tangentes
             mesh.RecalculateBounds();
             ConeCache[coneKey] = mesh;
             go.AddComponent<MeshFilter>().sharedMesh = mesh;
@@ -1046,6 +1352,11 @@ namespace KartFamilia
                     e.Mat.mainTextureOffset = new Vector2(
                         Mathf.Repeat(t * e.Scroll.x, 1f),
                         Mathf.Repeat(t * e.Scroll.y, 1f));
+                    // Normal da agua rola mais rapido e noutra direcao:
+                    // duas camadas de ondulacao se cruzando = faisca viva
+                    e.Mat.SetTextureOffset("_BumpMap", new Vector2(
+                        Mathf.Repeat(t * e.Scroll.x * 1.7f, 1f),
+                        Mathf.Repeat(-t * e.Scroll.y * 1.3f, 1f)));
                     e.Mat.SetFloat("_Glossiness", e.BaseGloss
                         + Mathf.Sin(t * e.Speed) * e.Amplitude);
                 }
