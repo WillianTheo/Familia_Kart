@@ -2,18 +2,36 @@ using UnityEngine;
 
 namespace KartFamilia
 {
+    /// <summary>
+    /// Camera de perseguicao do diorama: um pouco alta e afastada para
+    /// emoldurar o kart com pista e cenario, suavizacao independente de
+    /// framerate e um leve "chute" de FOV no turbo (so visual).
+    /// </summary>
     public class ChaseCamera : MonoBehaviour
     {
         public KartController Target;
         Vector3 _velocity;
         float _headingSmooth;
+        Vector3 _lookSmooth;
+        bool _lookInit;
+        Camera _cam;
+        float _fov = 55f;
+
+        void Awake()
+        {
+            _cam = GetComponent<Camera>();
+            if (_cam != null) _fov = _cam.fieldOfView;
+        }
 
         public void Snap()
         {
             if (Target == null) return;
             _headingSmooth = Target.Heading;
+            _velocity = Vector3.zero;
             transform.position = DesiredPosition();
-            LookAtTarget();
+            _lookSmooth = LookPoint();
+            _lookInit = true;
+            transform.LookAt(_lookSmooth);
         }
 
         Vector3 DesiredPosition()
@@ -26,18 +44,43 @@ namespace KartFamilia
             return Target.transform.position + back * dist + Vector3.up * 5.6f;
         }
 
-        void LookAtTarget()
+        Vector3 LookPoint()
         {
-            Vector3 look = Target.transform.position + Target.Forward * 6.2f + Vector3.up * 1.15f;
-            transform.LookAt(look);
+            return Target.transform.position + Target.Forward * 6.2f + Vector3.up * 1.15f;
         }
 
         void LateUpdate()
         {
             if (Target == null) return;
-            _headingSmooth = Mathf.LerpAngle(_headingSmooth, Target.Heading, Time.deltaTime * 4.5f);
+            float dt = Mathf.Max(Time.deltaTime, 0.0001f);
+            // Suavizacao exponencial: mesmo comportamento a 30/60/120 fps
+            float headingBlend = 1f - Mathf.Exp(-dt * 4.2f);
+            _headingSmooth = Mathf.LerpAngle(_headingSmooth, Target.Heading, headingBlend);
             transform.position = Vector3.SmoothDamp(transform.position, DesiredPosition(), ref _velocity, 0.12f);
-            LookAtTarget();
+
+            // Ponto de mira suavizado: tira o tremor nas correcoes de direcao
+            Vector3 look = LookPoint();
+            if (!_lookInit)
+            {
+                _lookSmooth = look;
+                _lookInit = true;
+            }
+            else
+            {
+                float lookBlend = 1f - Mathf.Exp(-dt * 10f);
+                _lookSmooth = Vector3.Lerp(_lookSmooth, look, lookBlend);
+            }
+            transform.LookAt(_lookSmooth);
+
+            // FOV abre um pouquinho no turbo e volta suave: sensacao de
+            // velocidade sem mexer em nada da jogabilidade
+            if (_cam == null) _cam = GetComponent<Camera>();
+            if (_cam != null)
+            {
+                float targetFov = Target.IsBoosting ? 59f : 55f;
+                _fov = Mathf.Lerp(_fov, targetFov, 1f - Mathf.Exp(-dt * 3f));
+                _cam.fieldOfView = _fov;
+            }
         }
     }
 }

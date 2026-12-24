@@ -31,12 +31,13 @@ namespace KartFamilia
             var camGo = new GameObject("CameraPrincipal");
             var cam = camGo.AddComponent<Camera>();
             cam.clearFlags = CameraClearFlags.SolidColor;
-            // Ceu pastel de diorama, casando com a neblina
-            cam.backgroundColor = new Color(0.58f, 0.80f, 0.97f);
+            // Ceu pastel de diorama, um tom mais fundo que a neblina para
+            // as nuvens brancas e montanhas se destacarem
+            cam.backgroundColor = new Color(0.50f, 0.75f, 0.96f);
             // FOV mais fechado: sensacao de maquete fotografada de perto
             cam.fieldOfView = 55f;
             cam.nearClipPlane = 0.3f;
-            cam.farClipPlane = 760f;
+            cam.farClipPlane = 700f;
             camGo.tag = "MainCamera";
             var chase = camGo.AddComponent<ChaseCamera>();
             gameObject.AddComponent<VignetteOverlay>();
@@ -66,12 +67,21 @@ namespace KartFamilia
             QualitySettings.antiAliasing = mobile ? 2 : 4;
             QualitySettings.shadows = ShadowQuality.All;
             QualitySettings.shadowResolution = mobile ? ShadowResolution.Medium : ShadowResolution.High;
-            QualitySettings.shadowDistance = mobile ? 110f : 200f;
+            // Distancia de sombra enxuta: a camera de perseguicao enxerga
+            // bem menos que isso, e o mapa de sombra fica mais nitido
+            // justamente onde o jogador olha (kart, largada, arvores perto)
+            QualitySettings.shadowDistance = mobile ? 95f : 180f;
             QualitySettings.shadowNearPlaneOffset = 2f;
             QualitySettings.shadowCascades = mobile ? 2 : 4;
+            // StableFit: sombra nao "nada" enquanto a camera se move
+            QualitySettings.shadowProjection = ShadowProjection.StableFit;
             QualitySettings.pixelLightCount = mobile ? 1 : 4;
             QualitySettings.lodBias = mobile ? 0.8f : 1.4f;
             QualitySettings.maximumLODLevel = 0;
+            // Texturas do chao/quadriculado legiveis em angulo rasante
+            QualitySettings.anisotropicFiltering = AnisotropicFiltering.Enable;
+            // Sem sondas de reflexao na cena: nao pagar por elas
+            QualitySettings.realtimeReflectionProbes = false;
             if (mobile)
             {
                 // Limita a resolucao de renderizacao em telas muito densas.
@@ -110,9 +120,10 @@ namespace KartFamilia
                     float dx = x / (float)(size - 1) * 2f - 1f;
                     float dy = y / (float)(size - 1) * 2f - 1f;
                     float dist = Mathf.Sqrt(dx * dx + dy * dy);
-                    float alpha = Mathf.Clamp01((dist - 0.72f) / 0.62f);
-                    alpha = alpha * alpha * 0.34f;
-                    _tex.SetPixel(x, y, new Color(0.10f, 0.14f, 0.28f, alpha));
+                    float alpha = Mathf.Clamp01((dist - 0.78f) / 0.58f);
+                    // Vinheta mais leve e quente: emoldura sem apagar o pastel
+                    alpha = alpha * alpha * 0.27f;
+                    _tex.SetPixel(x, y, new Color(0.14f, 0.11f, 0.26f, alpha));
                 }
             _tex.Apply();
             _tex.wrapMode = TextureWrapMode.Clamp;

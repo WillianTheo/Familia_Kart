@@ -13,6 +13,9 @@ namespace KartFamilia
     {
         static readonly Dictionary<Color, Material> Cache = new Dictionary<Color, Material>();
         static readonly Dictionary<Color, Material> GlossyCache = new Dictionary<Color, Material>();
+        static readonly Dictionary<string, Material> EmissiveCache = new Dictionary<string, Material>();
+        static readonly Dictionary<Color, Material> TransparentCache = new Dictionary<Color, Material>();
+        static readonly Dictionary<string, Mesh> ConeCache = new Dictionary<string, Mesh>();
         static Shader _shader;
 
         static Shader Std
@@ -50,14 +53,70 @@ namespace KartFamilia
             return m;
         }
 
+        /// <summary>Material emissivo em cache (janelas, farois, lampadas).</summary>
         public static Material Emissive(Color color, float intensity)
         {
-            var m = new Material(Std);
+            string key = color.r + "|" + color.g + "|" + color.b + "|" + intensity;
+            Material m;
+            if (EmissiveCache.TryGetValue(key, out m)) return m;
+            m = new Material(Std);
             m.color = color;
             m.SetFloat("_Glossiness", 0.4f);
             m.EnableKeyword("_EMISSION");
             m.SetColor("_EmissionColor", color * intensity);
+            EmissiveCache[key] = m;
             return m;
+        }
+
+        /// <summary>
+        /// Material transparente padrao (sombra bolha do kart). A cor carrega
+        /// o alfa. Receita conservadora do shader Standard embutido.
+        /// </summary>
+        public static Material Transparent(Color color)
+        {
+            Material m;
+            if (TransparentCache.TryGetValue(color, out m)) return m;
+            m = MakeTransparent(color);
+            TransparentCache[color] = m;
+            return m;
+        }
+
+        /// <summary>Transparente sem cache, para alfa animado por objeto (fumaca).</summary>
+        public static Material UniqueTransparent(Color color)
+        {
+            return MakeTransparent(color);
+        }
+
+        static Material MakeTransparent(Color color)
+        {
+            var m = new Material(Std);
+            m.color = color;
+            m.SetFloat("_Mode", 3f); // Transparent
+            m.SetFloat("_Glossiness", 0.1f);
+            m.SetInt("_SrcBlend", (int)UnityEngine.Rendering.BlendMode.SrcAlpha);
+            m.SetInt("_DstBlend", (int)UnityEngine.Rendering.BlendMode.OneMinusSrcAlpha);
+            m.SetInt("_ZWrite", 0);
+            m.DisableKeyword("_ALPHATEST_ON");
+            m.EnableKeyword("_ALPHABLEND_ON");
+            m.DisableKeyword("_ALPHAPREMULTIPLY_ON");
+            m.renderQueue = 3000;
+            return m;
+        }
+
+        /// <summary>
+        /// Desliga a projecao de sombra (e opcionalmente o recebimento) de
+        /// pecinhas/fundo: grande economia no passe de sombras do Android
+        /// sem perda visivel da camera de perseguicao.
+        /// </summary>
+        public static GameObject NoShadow(GameObject go, bool alsoReceive = false)
+        {
+            var renderer = go.GetComponent<MeshRenderer>();
+            if (renderer != null)
+            {
+                renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
+                if (alsoReceive) renderer.receiveShadow = false;
+            }
+            return go;
         }
 
         public static GameObject Prim(PrimitiveType type, string name, Transform parent,
@@ -111,6 +170,17 @@ namespace KartFamilia
             var go = new GameObject(name);
             go.transform.SetParent(parent, false);
             go.transform.localPosition = pos;
+            string coneKey = segments + "|" + radius + "|" + height;
+            Mesh cached;
+            if (ConeCache.TryGetValue(coneKey, out cached))
+            {
+                go.AddComponent<MeshFilter>().sharedMesh = cached;
+                var cachedRenderer = go.AddComponent<MeshRenderer>();
+                cachedRenderer.sharedMaterial = Mat(color);
+                cachedRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.On;
+                cachedRenderer.receiveShadow = true;
+                return go;
+            }
             var verts = new List<Vector3>();
             var tris = new List<int>();
             verts.Add(new Vector3(0f, height * 0.5f, 0f)); // topo 0
@@ -131,6 +201,7 @@ namespace KartFamilia
             mesh.SetVertices(verts);
             mesh.SetTriangles(tris, 0);
             mesh.RecalculateNormals();
+            ConeCache[coneKey] = mesh;
             go.AddComponent<MeshFilter>().sharedMesh = mesh;
             var renderer = go.AddComponent<MeshRenderer>();
             renderer.sharedMaterial = Mat(color);
