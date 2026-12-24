@@ -26,6 +26,11 @@ namespace KartFamilia
         public void Snap()
         {
             if (Target == null) return;
+            // Alvo com posicao NaN: nao envenena a camera; o Tick do kart
+            // recoloca ele na pista e o LateUpdate encaixa no frame seguinte.
+            Vector3 tp = Target.transform.position;
+            if (float.IsNaN(tp.x) || float.IsNaN(tp.z)
+                || float.IsNaN(Target.Heading)) return;
             _headingSmooth = Target.Heading;
             _velocity = Vector3.zero;
             transform.position = DesiredPosition();
@@ -65,23 +70,60 @@ namespace KartFamilia
         void LateUpdate()
         {
             if (Target == null) return;
-            float dt = Mathf.Max(Time.deltaTime, 0.0001f);
+            // Tempo NAO escalado com teto: a fisica anda em tempo nao
+            // escalado (ver RaceManager), entao a camera acompanha no
+            // mesmo relogio; o teto de 1/20 evita salto apos soluco.
+            float dt = Mathf.Min(Time.unscaledDeltaTime, 1f / 20f);
+            if (!(dt > 0f)) return;
+            // NaN em qualquer estado da camera ou do alvo: encaixa de novo
+            // (Snap ignora alvo NaN ate o kart ser recolocado na pista).
+            Vector3 tp = Target.transform.position;
+            if (float.IsNaN(tp.x) || float.IsNaN(tp.z)
+                || float.IsNaN(Target.Heading)
+                || float.IsNaN(transform.position.x)
+                || float.IsNaN(transform.position.z)
+                || float.IsNaN(_headingSmooth)
+                || (_lookInit && (float.IsNaN(_lookSmooth.x)
+                    || float.IsNaN(_lookSmooth.z))))
+            {
+                Snap();
+                return;
+            }
             // Suavizacao exponencial: mesmo comportamento a 30/60/120 fps
             float headingBlend = 1f - Mathf.Exp(-dt * 4.2f);
             _headingSmooth = Mathf.LerpAngle(_headingSmooth, Target.Heading, headingBlend);
-            transform.position = Vector3.SmoothDamp(transform.position, DesiredPosition(), ref _velocity, 0.12f);
-
-            // Ponto de mira suavizado: tira o tremor nas correcoes de direcao
+            Vector3 desired = DesiredPosition();
             Vector3 look = LookPoint();
-            if (!_lookInit)
+            // Convergencia: alvo parado (pausa) e camera ja no lugar nao
+            // pode ficar "engatinhando" para sempre por causa do relogio
+            // nao escalado; encaixa exato e zera a velocidade da mola.
+            if (_lookInit
+                && Mathf.Abs(Mathf.DeltaAngle(_headingSmooth, Target.Heading)) < 0.01f
+                && (transform.position - desired).sqrMagnitude < 0.000001f
+                && (_lookSmooth - look).sqrMagnitude < 0.000001f)
             {
+                _headingSmooth = Target.Heading;
+                _velocity = Vector3.zero;
+                transform.position = DesiredPosition();
                 _lookSmooth = look;
-                _lookInit = true;
             }
             else
             {
-                float lookBlend = 1f - Mathf.Exp(-dt * 10f);
-                _lookSmooth = Vector3.Lerp(_lookSmooth, look, lookBlend);
+                // dt explicito: sem ele o SmoothDamp usa Time.deltaTime
+                // (escalado) e a camera atrasava/adiantava vs. a fisica.
+                transform.position = Vector3.SmoothDamp(transform.position,
+                    desired, ref _velocity, 0.12f, Mathf.Infinity, dt);
+                // Ponto de mira suavizado: tira o tremor nas correcoes
+                if (!_lookInit)
+                {
+                    _lookSmooth = look;
+                    _lookInit = true;
+                }
+                else
+                {
+                    float lookBlend = 1f - Mathf.Exp(-dt * 10f);
+                    _lookSmooth = Vector3.Lerp(_lookSmooth, look, lookBlend);
+                }
             }
             transform.LookAt(_lookSmooth);
             // Rolagem bem leve contra a curva: sensacao de brinquedo

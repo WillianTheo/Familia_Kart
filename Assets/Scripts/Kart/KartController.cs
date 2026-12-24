@@ -19,6 +19,7 @@ namespace KartFamilia
         public float RaceTime;
         public bool Finished;
         public float FinishTime;
+        public float FinishProgress; // progresso congelado na chegada (desempate)
         public ItemKind HeldItem = ItemKind.None;
         public float ItemRoulette; // >0 enquanto gira
 
@@ -83,6 +84,7 @@ namespace KartFamilia
             RaceTime = 0f;
             Finished = false;
             FinishTime = 0f;
+            FinishProgress = 0f;
             WrongWay = false;
             HeldItem = ItemKind.None;
             ItemRoulette = 0f;
@@ -149,11 +151,25 @@ namespace KartFamilia
         public void Tick(float dt, bool racing)
         {
             if (_track == null || Def == null) return;
+            // dt zerado/negativo/NaN (pausa, soluco): nada anda neste frame.
+            // Sem isso, forceStep = dt/k dividia por k=0 e gerava NaN.
+            if (!(dt > 0f)) return;
             // NaN nunca congela/some com o kart: zera e segue.
             if (float.IsNaN(Velocity.x) || float.IsNaN(Velocity.z)
                 || float.IsInfinity(Velocity.x) || float.IsInfinity(Velocity.z))
                 Velocity = Vector3.zero;
             if (float.IsNaN(Heading) || float.IsInfinity(Heading)) Heading = 0f;
+            // Posicao NaN/infinita (ex.: colisao degenerada): recoloca na
+            // pista no progresso atual em vez de sumir para sempre.
+            Vector3 pos = transform.position;
+            if (float.IsNaN(pos.x) || float.IsNaN(pos.z)
+                || float.IsInfinity(pos.x) || float.IsInfinity(pos.z))
+            {
+                if (float.IsNaN(TotalProgress) || float.IsInfinity(TotalProgress))
+                    TotalProgress = float.IsNaN(_progressBase)
+                        || float.IsInfinity(_progressBase) ? 0f : _progressBase;
+                RespawnToTrack();
+            }
             if (racing && !Finished) RaceTime += dt;
             _boostTime -= dt;
             if (_spinTime > 0f)
@@ -234,8 +250,17 @@ namespace KartFamilia
             else if (_drifting)
             {
                 _drifting = false;
-                if (_driftCharge > 0.85f) { ApplyBoost(1.1f); if (IsPlayer) GameAudio.PlayMiniTurbo(); }
-                else if (_driftCharge > 0.45f) { ApplyBoost(0.6f); if (IsPlayer) GameAudio.PlayMiniTurbo(); }
+                // Som isolado: excecao no audio nao aborta a fisica do frame.
+                if (_driftCharge > 0.85f)
+                {
+                    ApplyBoost(1.1f);
+                    if (IsPlayer) { try { GameAudio.PlayMiniTurbo(); } catch { } }
+                }
+                else if (_driftCharge > 0.45f)
+                {
+                    ApplyBoost(0.6f);
+                    if (IsPlayer) { try { GameAudio.PlayMiniTurbo(); } catch { } }
+                }
                 _driftCharge = 0f;
             }
 
@@ -316,34 +341,44 @@ namespace KartFamilia
                 WrongWay = false;
             }
 
-            if (Visual != null) Visual.Animate(speed, steer, dt);
+            // Visual isolado pelo mesmo motivo: a fisica ja terminou, mas
+            // uma excecao aqui nao pode vazar para quem chama o Tick.
+            if (Visual != null)
+            {
+                try { Visual.Animate(speed, steer, dt); } catch { }
+            }
         }
 
         public void CollideWith(KartController other)
         {
+            if (other == null || Def == null || other.Def == null) return;
             Vector3 diff = transform.position - other.transform.position;
             diff.y = 0f;
             float dist = diff.magnitude;
             float minDist = 1.75f;
-            if (dist >= minDist) return;
+            // dist NaN: o Tick recoloca o kart na pista; aqui nao empurra.
+            if (float.IsNaN(dist) || dist >= minDist) return;
+            Vector3 dir;
             if (dist < 0.001f)
             {
                 // Sobreposicao exata (ex.: dois respawns no mesmo ponto):
-                // sem direcao de separacao os karts ficavam fundidos para
-                // sempre. Separa ao longo da frente deste kart.
-                diff = Forward;
+                // diff/dist dividia por zero e a posicao virava NaN.
+                // Separa ao longo da frente deste kart (Forward*minDist
+                // de empurrao total, repartido pela massa abaixo).
+                dir = Forward;
                 dist = 0f;
             }
-            Vector3 push = diff / dist * (minDist - dist);
+            else dir = diff / dist;
+            Vector3 push = dir * (minDist - dist);
             float myShare = other.Def.Mass / (Def.Mass + other.Def.Mass);
             transform.position += push * myShare;
             other.transform.position -= push * (1f - myShare);
             Vector3 rel = Velocity - other.Velocity;
-            float closing = Vector3.Dot(rel, diff / dist);
+            float closing = Vector3.Dot(rel, dir);
             if (closing < 0f)
             {
                 GameAudio.PlayCollision(Mathf.Clamp01(-closing / 18f), IsPlayer || other.IsPlayer);
-                Vector3 impulse = diff / dist * (-closing) * 0.55f;
+                Vector3 impulse = dir * (-closing) * 0.55f;
                 Velocity += impulse * myShare * 2f;
                 other.Velocity -= impulse * (1f - myShare) * 2f;
             }

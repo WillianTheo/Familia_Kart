@@ -46,18 +46,33 @@ namespace KartFamilia
         // kart acelerava). Linha pequena no topo durante a corrida;
         // qualquer excecao capturada aparece nela para foto do Willian.
         string _lastError = "";
+        float _lastErrorLogTime = -10f; // throttle do LogException
         int _frameCount;
         float _lastDt;
+        bool _initialized; // Update/OnGUI so depois do Init completo
+        // Listas de ordenacao reutilizadas (sem alocar a cada frame).
+        readonly List<KartController> _sortedCache = new List<KartController>();
+        readonly List<KartController> _standingsCache = new List<KartController>();
 
         public void Init(TrackSpline track, ItemManager items, ChaseCamera cam, Transform kartRoot)
         {
-            if (_track != null) return; // montar duas vezes duplicaria a grade
+            if (_initialized || _track != null) return; // montar duas vezes duplicaria a grade
+            // Argumento nulo nao monta meia corrida: sem _initialized o
+            // Update/OnGUI ficam quietos em vez de explodir todo frame.
+            if (track == null || items == null || cam == null || kartRoot == null)
+            {
+                Debug.LogError("RaceManager.Init: argumento nulo (track="
+                    + (track != null) + " items=" + (items != null)
+                    + " cam=" + (cam != null) + " kartRoot=" + (kartRoot != null) + ")");
+                return;
+            }
             _track = track;
             _items = items;
             _camera = cam;
             BuildGrid(kartRoot);
             _items.Init(_track, _karts, transform);
             ResetRace();
+            _initialized = true; // so no fim: meia montagem nao roda
         }
 
         void BuildGrid(Transform kartRoot)
@@ -122,6 +137,11 @@ namespace KartFamilia
             UpdatePositions();
             _camera.Snap();
             _paused = false;
+            // Audio tambem sai da pausa: sair pela pausa para o menu
+            // deixava motor/musica abafados na corrida seguinte.
+            try { GameAudio.SetPaused(false); } catch { }
+            _lastError = ""; // banner de erro nao vaza p/ a proxima corrida
+            _lastErrorLogTime = -10f;
             _goTimer = 0f;
             // Nada da corrida anterior vaza para o menu/proxima corrida:
             // musica de ultima volta (um semitom acima) tocava no menu se
@@ -163,30 +183,45 @@ namespace KartFamilia
             GameAudio.PlayPause();
         }
 
-        // Ligacao/notificacao no celular nao pode deixar a corrida andando.
-        // So durante a corrida: na contagem, um evento de foco (ex.: o
-        // toque no CORRER, uma notificacao) nao pode congelar a largada
-        // no "3" — a contagem e curta e roda em tempo nao escalado.
+        // Ligacao/notificacao no celular nao pode deixar a corrida andando,
+        // nem a contagem: perder o foco no "3" e voltar no "VAI!" com os
+        // karts ja andando e o jogador sem olhar era pior que pausar.
+        // A pausa mostra o overlay (Continuar retoma a contagem de onde
+        // parou, pois ela so anda com !_paused).
         void OnApplicationFocus(bool hasFocus)
         {
-            if (!hasFocus && _state == RaceState.Racing)
+            if (!_initialized) return;
+            if (!hasFocus && (_state == RaceState.Racing
+                || _state == RaceState.Countdown))
                 SetPaused(true);
         }
 
         void OnApplicationPause(bool pauseStatus)
         {
-            if (pauseStatus && _state == RaceState.Racing)
+            if (!_initialized) return;
+            if (pauseStatus && (_state == RaceState.Racing
+                || _state == RaceState.Countdown))
                 SetPaused(true);
         }
 
         void NoteError(string stage, System.Exception e)
         {
-            _lastError = stage + ": " + e.GetType().Name + " " + e.Message;
-            Debug.LogException(e);
+            // Throttle: o mesmo erro todo frame nao pode inundar o log
+            // (nem custar fps no aparelho). Erro novo aparece na hora;
+            // repetido, no maximo um log por segundo. O banner continua.
+            string msg = stage + ": " + e.GetType().Name + " " + e.Message;
+            float now = Time.realtimeSinceStartup;
+            if (msg != _lastError || now - _lastErrorLogTime > 1f)
+            {
+                _lastError = msg;
+                _lastErrorLogTime = now;
+                Debug.LogException(e);
+            }
         }
 
         void Update()
         {
+            if (!_initialized) return;
             _frameCount++;
             // dt em tempo NAO escalado (build #4: contagem completava
             // mas nenhum kart acelerava, nem IA). A contagem ja era
@@ -249,6 +284,11 @@ namespace KartFamilia
                 {
                     SetPaused(!_paused);
                 }
+                // Fora da corrida/pausado o Read nao roda: sincroniza a
+                // borda do item para segurar ITEM nao disparar na largada
+                // nem ao retomar da pausa.
+                if (_state != RaceState.Racing || _paused)
+                    PlayerInputReader.SyncItemEdge();
             }
             catch (System.Exception e) { NoteError("toque", e); }
             if (_paused) return;
@@ -324,6 +364,21 @@ namespace KartFamilia
             try { _items.Tick(dt, racing); }
             catch (System.Exception e) { NoteError("itens", e); }
 
+            // Posicoes primeiro e em try proprio: excecao de audio nao
+            // pode congelar a classificacao (e o aviso de posicao abaixo
+            // ja le a posicao nova). Resultado congelado: posicoes nao
+            // embaralham enquanto os karts deslizam atras do painel.
+            try
+            {
+                if (_state != RaceState.Finished) UpdatePositions();
+            }
+            catch (System.Exception e) { NoteError("posicoes", e); }
+            if (racing)
+            {
+                try { CheckNicknameCrossings(); }
+                catch (System.Exception e) { NoteError("apelidos", e); }
+            }
+
             // Motor/efeitos continuos do jogador + avisos de volta/posicao.
             try
             {
@@ -354,12 +409,8 @@ namespace KartFamilia
                     _prevPosition = _player.Position;
                 }
             }
-            // Resultado congelado: posicoes nao embaralham enquanto os karts
-            // deslizam atras do painel.
-            if (_state != RaceState.Finished) UpdatePositions();
-            if (racing) CheckNicknameCrossings();
             }
-            catch (System.Exception e) { NoteError("som/posicoes", e); }
+            catch (System.Exception e) { NoteError("som", e); }
 
             if (racing)
             {
@@ -369,16 +420,26 @@ namespace KartFamilia
                     {
                         kart.Finished = true;
                         kart.FinishTime = kart.RaceTime;
+                        // Congela o progresso da chegada p/ desempate de
+                        // tempo exato (o pos-chegada nao reordena nada).
+                        kart.FinishProgress = kart.TotalProgress;
                         kart.ControlsLocked = true;
                     }
                 }
                 if (_player != null && _player.Finished)
                 {
                     _state = RaceState.Finished;
-                    GameAudio.PlayFinish(_player.Position);
-                    GameAudio.StopEngine();
-                    GameAudio.SetFinalLapMusic(false);
-                    GameAudio.StartMenuMusic();
+                    // Cada chamada no seu try: uma excecao de audio nao
+                    // pode impedir as outras (motor ligado atras do
+                    // painel, musica de ultima volta vazando, etc.).
+                    try { GameAudio.PlayFinish(_player.Position); }
+                    catch (System.Exception e) { NoteError("som-chegada", e); }
+                    try { GameAudio.StopEngine(); }
+                    catch (System.Exception e) { NoteError("som-chegada", e); }
+                    try { GameAudio.SetFinalLapMusic(false); }
+                    catch (System.Exception e) { NoteError("som-chegada", e); }
+                    try { GameAudio.StartMenuMusic(); }
+                    catch (System.Exception e) { NoteError("som-chegada", e); }
                 }
             }
         }
@@ -396,8 +457,11 @@ namespace KartFamilia
                 _progressInit = true;
                 return;
             }
-            for (int i = 0; i < _karts.Count; i++)
-                for (int j = i + 1; j < _karts.Count; j++)
+            // Limitado a GridSize: _prevProgress tem esse tamanho e um
+            // _karts maior (montagem duplicada) estourava o indice.
+            int n = Mathf.Min(_karts.Count, GridSize);
+            for (int i = 0; i < n; i++)
+                for (int j = i + 1; j < n; j++)
                 {
                     var a = _karts[i];
                     var b = _karts[j];
@@ -447,17 +511,22 @@ namespace KartFamilia
 
         void UpdatePositions()
         {
-            var sorted = new List<KartController>(_karts);
+            // Lista reutilizada: roda todo frame, nao aloca.
+            var sorted = _sortedCache;
+            sorted.Clear();
+            sorted.AddRange(_karts);
             sorted.Sort((a, b) =>
             {
                 if (a.Finished && b.Finished)
                 {
                     int byTime = a.FinishTime.CompareTo(b.FinishTime);
                     if (byTime != 0) return byTime;
-                    // Sem desempate por progresso: a IA que terminou segue
-                    // circulando, e o progresso pos-chegada nao pode
-                    // reordenar o resultado. Empate exato de tempo cai no
-                    // slot da grade, estavel.
+                    // Empate exato de tempo: quem cruzou mais longe na
+                    // frente (FinishProgress congelado na chegada; o
+                    // progresso pos-chegada, com a IA circulando, nao
+                    // reordena o resultado). Persistindo, slot da grade.
+                    int byFinish = b.FinishProgress.CompareTo(a.FinishProgress);
+                    if (byFinish != 0) return byFinish;
                     return a.GridSlot.CompareTo(b.GridSlot);
                 }
                 if (a.Finished) return -1;
@@ -473,7 +542,11 @@ namespace KartFamilia
 
         List<KartController> Standings()
         {
-            var sorted = new List<KartController>(_karts);
+            // Cache proprio (o OnGUI chama varias vezes por frame); quem
+            // chama so le na hora, sem guardar a referencia.
+            var sorted = _standingsCache;
+            sorted.Clear();
+            sorted.AddRange(_karts);
             sorted.Sort((a, b) => a.Position.CompareTo(b.Position));
             return sorted;
         }
@@ -492,6 +565,12 @@ namespace KartFamilia
         static readonly Color TealDark = new Color(0.05f, 0.18f, 0.25f, 0.88f);
         static readonly Color GoGreen = new Color(0.22f, 0.78f, 0.32f);
         static readonly string[] AttrLabels = { "VEL", "ACE", "DIR", "PESO" };
+        static readonly Difficulty[] DiffOptions =
+            { Difficulty.Cc50, Difficulty.Cc100, Difficulty.Cc150 };
+        static readonly Color[] MedalColors =
+        {
+            Gold, new Color(0.85f, 0.88f, 0.92f), new Color(0.92f, 0.62f, 0.36f),
+        };
 
         void EnsureStyles()
         {
@@ -649,6 +728,7 @@ namespace KartFamilia
 
         void OnGUI()
         {
+            if (!_initialized) return;
             EnsureStyles();
             float scale = PlayerInputReader.HudScale();
             GUI.matrix = Matrix4x4.TRS(Vector3.zero, Quaternion.identity, Vector3.one * scale);
@@ -738,6 +818,7 @@ namespace KartFamilia
             for (int i = 0; i < Roster.All.Length; i++)
             {
                 var def = Roster.All[i];
+                if (def == null) continue; // buraco no elenco nao quebra o menu
                 int col = i % 4, row = i / 4;
                 var cell = new Rect(x0 + col * cellW + gap * 0.5f,
                     gridY + row * cellH + gap * 0.5f, cellW - gap, cellH - gap);
@@ -759,7 +840,7 @@ namespace KartFamilia
             float startW = Mathf.Clamp(gridW * 0.28f, 240f, 350f);
             float startX = x0 + gridW - startW;
             GUI.Label(new Rect(x0, yF + 2f, 170f, 36f), "Dificuldade:", _label);
-            var diffs = new[] { Difficulty.Cc50, Difficulty.Cc100, Difficulty.Cc150 };
+            var diffs = DiffOptions; // estatico: OnGUI nao aloca por frame
             float segX = x0 + 176f;
             float segW = Mathf.Clamp((startX - 24f - segX) / 3f, 30f, 148f);
             DrawRound(new Rect(segX - 5f, yF - 5f, segW * 3f + 10f, 62f), TealDark);
@@ -772,9 +853,11 @@ namespace KartFamilia
                     active ? InkDark : Color.white, _button))
                 { _difficulty = diffs[i]; GameAudio.PlayUiMove(); }
             }
-            var sel = Roster.All[_selectedPilot];
+            var sel = _selectedPilot >= 0 && _selectedPilot < Roster.All.Length
+                ? Roster.All[_selectedPilot] : null;
             GUI.Label(new Rect(x0, yF + 66f, startX - x0 - 16f, 30f),
-                "Piloto: " + sel.Name + " · " + ((int)_difficulty) + "cc · grade de 8 karts",
+                "Piloto: " + (sel != null ? sel.Name : "-") + " · "
+                + ((int)_difficulty) + "cc · grade de 8 karts",
                 _small);
 
             float pulse = 1f + 0.016f * Mathf.Sin(Time.realtimeSinceStartup * 3.2f);
@@ -792,6 +875,7 @@ namespace KartFamilia
 
         void DrawPilotCard(Rect rect, RacerDef def, bool selected)
         {
+            if (def == null) return;
             // Sombra, borda dourada do selecionado e corpo creme
             DrawRound(new Rect(rect.x, rect.y + 5f, rect.width, rect.height),
                 new Color(0f, 0.05f, 0.10f, 0.38f));
@@ -903,7 +987,8 @@ namespace KartFamilia
             int kmh = Mathf.RoundToInt(Mathf.Abs(_player.Speed) * 3.6f);
             ShadowLabel(new Rect(w - 206f, 16f, 180f, 46f), kmh + " km/h", _label);
             GUI.Label(new Rect(w - 206f, 56f, 180f, 28f),
-                ((int)_difficulty) + "cc · " + _player.Def.Name, _small);
+                ((int)_difficulty) + "cc · "
+                + (_player.Def != null ? _player.Def.Name : "-"), _small);
 
             // Banner de ultima volta (so desenho, 2.5s ao entrar nela)
             if (_player.Lap != _hudLastLap)
@@ -949,12 +1034,15 @@ namespace KartFamilia
                 + " trava=" + (_player.ControlsLocked ? "S" : "N")
                 + " ia=" + aiThrottle.ToString("0.00")
                 + " f=" + _frameCount;
-            var rect = new Rect(w / 2f - 330f, 76f, 660f, 30f);
+            // Embaixo, no centro, logo acima dos botoes de toque: no topo
+            // ela atropelava os paineis do HUD em telas 4:3 (w=960).
+            float dbgY = PlayerInputReader.TouchRectGas(w, h).y - 38f;
+            var rect = new Rect(w / 2f - 330f, dbgY, 660f, 30f);
             DrawRound(rect, new Color(0f, 0f, 0f, 0.55f));
             GUI.Label(rect, line, _smallCenter);
             if (!string.IsNullOrEmpty(_lastError))
             {
-                var er = new Rect(w / 2f - 430f, 108f, 860f, 30f);
+                var er = new Rect(w / 2f - 430f, dbgY - 34f, 860f, 30f);
                 DrawRound(er, new Color(0.55f, 0.08f, 0.08f, 0.92f));
                 GUI.Label(er, "ERRO " + _lastError, _smallCenter);
             }
@@ -1005,13 +1093,11 @@ namespace KartFamilia
             var standings = Standings();
             float rowY = y + 114f;
             float rowH = Mathf.Max(20f, Mathf.Min(42f, (ph - 114f - 96f) / GridSize));
-            var medalColors = new[]
-            {
-                Gold, new Color(0.85f, 0.88f, 0.92f), new Color(0.92f, 0.62f, 0.36f),
-            };
+            var medalColors = MedalColors; // estatico, idem
             for (int i = 0; i < standings.Count; i++)
             {
                 var k = standings[i];
+                if (k == null) continue;
                 var row = new Rect(x + 28f, rowY + i * rowH, pw - 56f, rowH - 6f);
                 if (k.IsPlayer)
                     DrawRound(row, new Color(1f, 0.80f, 0.22f, 0.30f));
@@ -1027,9 +1113,10 @@ namespace KartFamilia
                 GUI.Label(medal, (i + 1).ToString(), _badge);
                 GUI.contentColor = old;
                 DrawSolid(new Rect(row.x + 52f, row.y + 6f, 7f, row.height - 12f),
-                    k.Def.KartColor);
+                    k.Def != null ? k.Def.KartColor : Color.gray);
                 GUI.Label(new Rect(row.x + 70f, row.y, row.width - 240f, row.height),
-                    k.Def.Name + (k.IsPlayer ? "  (você)" : ""), _rowName);
+                    (k.Def != null ? k.Def.Name : "-")
+                    + (k.IsPlayer ? "  (você)" : ""), _rowName);
                 string time = k.Finished ? FormatTime(k.FinishTime) : "correndo...";
                 GUI.Label(new Rect(row.xMax - 168f, row.y, 152f, row.height),
                     time, _rowTime);
@@ -1062,7 +1149,8 @@ namespace KartFamilia
             ShadowLabel(new Rect(x, y + 18f, pw, 58f), "Pausado", _title);
             if (_player != null)
                 GUI.Label(new Rect(x, y + 80f, pw, 30f),
-                    _player.Def.Name + " · " + _player.Position + "º de " + GridSize
+                    (_player.Def != null ? _player.Def.Name : "-")
+                    + " · " + _player.Position + "º de " + GridSize
                     + " · Volta " + Mathf.Min(_player.Lap, TotalLaps) + "/" + TotalLaps
                     + " · " + ((int)_difficulty) + "cc", _subtitle);
             float bw = pw - 72f;

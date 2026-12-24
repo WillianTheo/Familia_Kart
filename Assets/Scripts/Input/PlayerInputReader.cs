@@ -18,6 +18,8 @@ namespace KartFamilia
         public static bool TouchLeft, TouchRight, TouchGas, TouchBrake, TouchItem;
         public static bool TouchPausePressed; // borda, vale por um frame
         static bool _itemWasDown;
+        static Vector4 _safeInsets; // esquerda, topo, direita, base (logico)
+        static int _safeInsetsFrame = -1;
 
         public static float HudScale()
         {
@@ -27,41 +29,85 @@ namespace KartFamilia
         public static float HudWidth() { return Screen.width / HudScale(); }
         public static float HudHeight() { return Screen.height / HudScale(); }
 
+        // Area segura (notch/cantos arredondados/barra de gestos) em
+        // unidades logicas do HUD: x=esquerda, y=topo, z=direita,
+        // w=base. Screen.safeArea tem origem embaixo; o HUD, em cima.
+        // Cache por frame: PollTouch e o desenho usam o mesmo valor.
+        public static Vector4 SafeInsets()
+        {
+            if (_safeInsetsFrame == Time.frameCount) return _safeInsets;
+            _safeInsetsFrame = Time.frameCount;
+            Rect sa = Screen.safeArea;
+            if (sa.width <= 0f || sa.height <= 0f
+                || Screen.width <= 0 || Screen.height <= 0)
+            {
+                _safeInsets = Vector4.zero;
+                return _safeInsets;
+            }
+            float scale = HudScale();
+            _safeInsets = new Vector4(
+                Mathf.Max(0f, sa.xMin / scale),
+                Mathf.Max(0f, (Screen.height - sa.yMax) / scale),
+                Mathf.Max(0f, (Screen.width - sa.xMax) / scale),
+                Mathf.Max(0f, sa.yMin / scale));
+            return _safeInsets;
+        }
+
         // Botoes grandes nos cantos inferiores (paisagem): direcao a esquerda,
-        // acelerar/freio/item a direita, pausa no topo central.
+        // acelerar/freio/item a direita, pausa no topo central. Todos
+        // recuados pela area segura para nao cair sob notch/gesto.
         public static Rect TouchRectLeft(float w, float h)
         {
             float bs = 118f;
-            return new Rect(26f, h - bs - 26f, bs, bs);
+            Vector4 s = SafeInsets();
+            return new Rect(26f + s.x, h - bs - 26f - s.w, bs, bs);
         }
 
         public static Rect TouchRectRight(float w, float h)
         {
             float bs = 118f;
-            return new Rect(26f + bs + 18f, h - bs - 26f, bs, bs);
+            Vector4 s = SafeInsets();
+            return new Rect(26f + s.x + bs + 18f, h - bs - 26f - s.w, bs, bs);
         }
 
         public static Rect TouchRectBrake(float w, float h)
         {
             float bs = 118f;
-            return new Rect(w - 26f - bs * 2f - 18f, h - bs - 26f, bs, bs);
+            Vector4 s = SafeInsets();
+            return new Rect(w - 26f - s.z - bs * 2f - 18f,
+                h - bs - 26f - s.w, bs, bs);
         }
 
         public static Rect TouchRectGas(float w, float h)
         {
             float bs = 118f;
-            return new Rect(w - 26f - bs, h - bs - 26f, bs, bs);
+            Vector4 s = SafeInsets();
+            return new Rect(w - 26f - s.z - bs, h - bs - 26f - s.w, bs, bs);
         }
 
         public static Rect TouchRectItem(float w, float h)
         {
             float bs = 118f;
-            return new Rect(w - 26f - bs, h - bs - 26f - bs - 16f, bs, bs * 0.8f);
+            Vector4 s = SafeInsets();
+            return new Rect(w - 26f - s.z - bs,
+                h - bs - 26f - s.w - bs - 16f, bs, bs * 0.8f);
         }
 
         public static Rect TouchRectPause(float w, float h)
         {
-            return new Rect(w / 2f - 34f, 12f, 68f, 56f);
+            Vector4 s = SafeInsets();
+            // Centro da area segura (notch de um lado so desloca o meio).
+            float cx = (s.x + (w - s.z)) * 0.5f;
+            return new Rect(cx - 34f, 12f + s.y, 68f, 56f);
+        }
+
+        // Sincroniza a borda do item com o dedo atual: chamado fora da
+        // corrida/pausado, para segurar ITEM no menu/contagem/pausa nao
+        // disparar o item no primeiro frame da corrida (Read nao roda
+        // nesses estados e a borda ficava velha).
+        public static void SyncItemEdge()
+        {
+            _itemWasDown = TouchItem;
         }
 
         public static void ClearTouch()
@@ -84,6 +130,7 @@ namespace KartFamilia
         /// <summary>Atualiza os botoes de toque a partir dos dedos na tela.</summary>
         public static void PollTouch()
         {
+            SafeInsets(); // aquece o cache do frame p/ retangulos e desenho
             float w = HudWidth(), h = HudHeight();
             Rect left = TouchRectLeft(w, h), right = TouchRectRight(w, h);
             Rect brake = TouchRectBrake(w, h), gas = TouchRectGas(w, h);
@@ -139,13 +186,17 @@ namespace KartFamilia
             if (steer == 0f && Mathf.Abs(axisX) > 0.18f) steer = axisX;
             float axisY = SafeAxis("Vertical");
             if (axisY > 0.25f) throttle = axisY;
-            if (axisY < -0.25f) throttle = axisY;
+            // Freio analogico tambem e freio: vence qualquer acelerador
+            // (antes tecla/botao/toque de acelerar sobrescrevia o eixo
+            // negativo e o kart acelerava freando no analogico).
+            bool axisBrake = axisY < -0.25f;
+            if (axisBrake) throttle = axisY;
             // Botoes comuns: A/Cross acelera, B/Circle ou X/Square freia.
             bool padGas = Input.GetKey(KeyCode.JoystickButton0);
             bool padBrake = Input.GetKey(KeyCode.JoystickButton1)
                 || Input.GetKey(KeyCode.JoystickButton2);
 
-            if (keyGas || padGas || TouchGas) throttle = 1f;
+            if (!axisBrake && (keyGas || padGas || TouchGas)) throttle = 1f;
             if (keyBrake || padBrake || TouchBrake) throttle = -1f;
 
             // Toque: esquerda+direita juntas se anulam.
