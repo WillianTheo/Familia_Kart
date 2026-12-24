@@ -296,6 +296,9 @@ namespace KartFamilia
                 tm.anchor = TextAnchor.MiddleCenter;
                 tm.alignment = TextAlignment.Center;
                 tm.color = new Color(0.10f, 0.20f, 0.34f);
+                // Sem a fonte embutida atribuida, o texto da faixa
+                // saia com as letras empilhadas no aparelho (build #3).
+                Visuals.ApplyBuiltinFont(tm);
                 var tmRenderer = bannerText.GetComponent<MeshRenderer>();
                 if (tmRenderer != null)
                 {

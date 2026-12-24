@@ -134,6 +134,10 @@ namespace KartFamilia
         void StartRace()
         {
             ResetRace();
+            // Largada nunca nasce pausada nem com o tempo congelado,
+            // venha o jogador do menu, do resultado ou da pausa.
+            _paused = false;
+            Time.timeScale = 1f;
             _state = RaceState.Countdown;
             _countdown = 3.6f;
             _lastCountdown = 99;
@@ -154,15 +158,18 @@ namespace KartFamilia
         }
 
         // Ligacao/notificacao no celular nao pode deixar a corrida andando.
+        // So durante a corrida: na contagem, um evento de foco (ex.: o
+        // toque no CORRER, uma notificacao) nao pode congelar a largada
+        // no "3" — a contagem e curta e roda em tempo nao escalado.
         void OnApplicationFocus(bool hasFocus)
         {
-            if (!hasFocus && (_state == RaceState.Racing || _state == RaceState.Countdown))
+            if (!hasFocus && _state == RaceState.Racing)
                 SetPaused(true);
         }
 
         void OnApplicationPause(bool pauseStatus)
         {
-            if (pauseStatus && (_state == RaceState.Racing || _state == RaceState.Countdown))
+            if (pauseStatus && _state == RaceState.Racing)
                 SetPaused(true);
         }
 
@@ -171,6 +178,42 @@ namespace KartFamilia
             // Teto de dt: um soluco (ou volta do segundo plano) nao pode
             // teleportar o kart dezenas de metros num frame so.
             float dt = Mathf.Min(Time.deltaTime, 1f / 30f);
+
+            // Cura de dessincronia: se o timeScale ficou em 0 sem o
+            // jogo estar pausado (build #3: contagem travada no "3"
+            // para sempre, sem overlay de pausa), o tempo volta a
+            // andar. Pausa de verdade e so via _paused, com overlay.
+            if (!_paused && Time.timeScale == 0f) Time.timeScale = 1f;
+
+            // Contagem em tempo NAO escalado, antes de qualquer outra
+            // coisa: imune a timeScale zerado e a excecao na leitura
+            // de toque/teclado. So congela na pausa manual (overlay
+            // visivel, com botao Continuar).
+            if (_state == RaceState.Countdown && !_paused)
+            {
+                _countdown -= Mathf.Min(Time.unscaledDeltaTime, 0.1f);
+                int cd = Mathf.CeilToInt(_countdown - 0.6f);
+                if (cd != _lastCountdown && cd >= 1)
+                {
+                    _lastCountdown = cd;
+                    try { GameAudio.PlayCountdown(cd); } catch { }
+                }
+                if (_countdown <= 0.6f)
+                {
+                    _state = RaceState.Racing;
+                    _goTimer = 0.7f;
+                    foreach (var k in _karts) k.ControlsLocked = false;
+                    try
+                    {
+                        GameAudio.PlayCountdownGo();
+                        GameAudio.StartRaceMusic();
+                    }
+                    catch { }
+                }
+            }
+            if (_goTimer > 0f && !_paused)
+                _goTimer -= Mathf.Min(Time.unscaledDeltaTime, 0.1f);
+
             PlayerInputReader.PollTouch();
             if ((_state == RaceState.Racing || _state == RaceState.Countdown)
                 && (Input.GetKeyDown(KeyCode.Escape) || Input.GetKeyDown(KeyCode.P)
@@ -180,26 +223,6 @@ namespace KartFamilia
                 SetPaused(!_paused);
             }
             if (_paused) return;
-
-            if (_state == RaceState.Countdown)
-            {
-                _countdown -= dt;
-                int cd = Mathf.CeilToInt(_countdown - 0.6f);
-                if (cd != _lastCountdown && cd >= 1)
-                {
-                    _lastCountdown = cd;
-                    GameAudio.PlayCountdown(cd);
-                }
-                if (_countdown <= 0.6f)
-                {
-                    _state = RaceState.Racing;
-                    _goTimer = 0.7f;
-                    foreach (var k in _karts) k.ControlsLocked = false;
-                    GameAudio.PlayCountdownGo();
-                    GameAudio.StartRaceMusic();
-                }
-            }
-            if (_goTimer > 0f) _goTimer -= dt;
 
             bool racing = _state == RaceState.Racing;
             if (racing && _player != null)
@@ -574,7 +597,7 @@ namespace KartFamilia
                 if (_state == RaceState.Countdown)
                 {
                     string txt = _countdown > 2.6f ? "3" : _countdown > 1.6f ? "2" : "1";
-                    float pulse = 1f + 0.10f * Mathf.Sin(Time.time * 9f);
+                    float pulse = 1f + 0.10f * Mathf.Sin(Time.realtimeSinceStartup * 9f);
                     var disc = new Rect(w / 2f - 78f * pulse, h * 0.30f - 78f * pulse + 55f,
                         156f * pulse, 156f * pulse);
                     DrawCircle(disc, new Color(0.06f, 0.24f, 0.32f, 0.55f));

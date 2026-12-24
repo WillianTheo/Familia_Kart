@@ -51,6 +51,28 @@ namespace KartFamilia
 
         static Shader Std { get { return StdShader; } }
 
+        /// <summary>
+        /// TextMesh criado por script pode nascer sem fonte/material
+        /// validos no aparelho: sem a fonte embutida atribuida, os
+        /// glifos saem empilhados uns sobre os outros (foi o que
+        /// aconteceu com o "KART DA FAMILIA" da faixa de largada na
+        /// build #3). Atribui a fonte embutida do Unity e o material
+        /// dela (o atlas dos glifos mora no material).
+        /// "LegacyRuntime.ttf" e o nome no Unity 6; "Arial.ttf" era o
+        /// nome antigo, tentado so se o novo nao vier.
+        /// </summary>
+        public static void ApplyBuiltinFont(TextMesh tm)
+        {
+            if (tm == null) return;
+            var builtinFont = Resources.GetBuiltinResource<Font>("LegacyRuntime.ttf")
+                ?? Resources.GetBuiltinResource<Font>("Arial.ttf");
+            if (builtinFont == null) return;
+            tm.font = builtinFont;
+            var renderer = tm.GetComponent<MeshRenderer>();
+            if (builtinFont.material != null && renderer != null)
+                renderer.sharedMaterial = builtinFont.material;
+        }
+
         /// <summary>Material padrao do diorama: fosco macio, leve brilho de vinil.</summary>
         public static Material Mat(Color color)
         {
