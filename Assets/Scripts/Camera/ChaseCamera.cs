@@ -10,7 +10,11 @@ namespace KartFamilia
     /// e pela velocidade lateral da derrapagem); FOV com envelope de
     /// turbo (abre rapido, fecha devagar); rolagem minima suavizada;
     /// no menu/contagem (kart travado e parado) um arco lentissimo de
-    /// vitrine emoldura a grade. So visual: nao toca em fisica nem em
+    /// vitrine emoldura a grade. Pass 4: curva de distancia/altura
+    /// com termo quadratico (kart maior no meio, abre no topo),
+    /// envelope do turbo com ease (chute mais macio, saida mais
+    /// lenta) e vitrine com segundo harmonico + respiro vertical.
+    /// So visual: nao toca em fisica nem em
     /// entrada. Relogio NAO escalado com teto, igual ao da fisica
     /// (ver RaceManager), entao pausa nao faz a camera "engatinhar".
     /// </summary>
@@ -67,8 +71,12 @@ namespace KartFamilia
         float HeadingTarget()
         {
             float anticipate = _steerSmooth * Ease(_speedK) * 4.5f;
+            // Vitrine (pass 4): segundo harmonico bem mais lento e
+            // fraco quebra o vai-e-volta mecanico do arco do menu.
+            float tNow = Time.realtimeSinceStartup;
             float showcase = _idleK
-                * Mathf.Sin(Time.realtimeSinceStartup * 0.16f) * 5f;
+                * (Mathf.Sin(tNow * 0.16f) * 5f
+                    + Mathf.Sin(tNow * 0.043f + 1.7f) * 1.6f);
             return Target.Heading + anticipate + showcase;
         }
 
@@ -77,14 +85,22 @@ namespace KartFamilia
             float r = _headingSmooth * Mathf.Deg2Rad;
             Vector3 back = new Vector3(-Mathf.Sin(r), 0f, -Mathf.Cos(r));
             float e = Ease(_speedK);
+            float boostE = Ease(_boostK);
             // Parado: 9.6 atras e 4.9 de altura (kart grande, diorama
-            // emoldurado). Em velocidade: +1.6/+0.85 para ler a pista.
-            // Turbo: afasta mais 1.1 e desce 0.25 (sensacao de chao
-            // passando). Vitrine do menu: recua 1.3 e sobe 0.7 para
-            // mostrar grade + arquibancada atras dos cartoes.
-            float dist = 9.6f + e * 1.6f + _boostK * 1.1f + _idleK * 1.3f;
-            float height = 4.9f + e * 0.85f - _boostK * 0.25f
-                + _idleK * 0.7f;
+            // emoldurado). Pass 4: o ganho com velocidade vira
+            // linear+quadratico (1.15e+0.55e^2 dist, 0.55e+0.35e^2
+            // altura) — no meio da faixa o kart fica maior na tela e
+            // a abertura concentra no topo (total ~igual ao pass 3:
+            // +1.70/+0.90). Turbo com ease: afasta 1.1 e desce 0.25
+            // sem tranco na entrada. Vitrine: recua 1.3, sobe 0.7 e
+            // respira devagar (dist +-0.25, altura +-0.18).
+            float tNow = Time.realtimeSinceStartup;
+            float dist = 9.6f + e * 1.15f + e * e * 0.55f
+                + boostE * 1.1f
+                + _idleK * (1.3f + Mathf.Sin(tNow * 0.09f + 0.8f) * 0.25f);
+            float height = 4.9f + e * 0.55f + e * e * 0.35f
+                - boostE * 0.25f
+                + _idleK * (0.7f + Mathf.Sin(tNow * 0.11f) * 0.18f);
             Vector3 p = Target.transform.position + back * dist
                 + Vector3.up * height;
             // Nunca mergulha no chao do diorama nem no kart, mesmo se
@@ -102,9 +118,11 @@ namespace KartFamilia
             // Mira a frente cresce com a velocidade e desloca para o
             // lado da curva: o kart sai do centro e a saida da curva
             // entra no quadro (leitura de diorama, sem enjoar).
+            // Pass 4: mira lateral tambem ganha termo quadratico
+            // (1.9e+0.5e^2, teto 2.4) e o avanco do turbo usa ease.
             Vector3 p = Target.transform.position
-                + fwd * (5.2f + e * 2.3f + _boostK * 0.8f)
-                + right * (_steerSmooth * e * 2.1f)
+                + fwd * (5.2f + e * 2.3f + Ease(_boostK) * 0.8f)
+                + right * (_steerSmooth * (e * 1.9f + e * e * 0.5f))
                 + Vector3.up * 1.05f;
             // Derrapagem: a mira acompanha um pouco a velocidade real
             // (vetor), nao so a frente do kart, entao o deslize le na
@@ -124,7 +142,10 @@ namespace KartFamilia
             // "respira" de volta). Tudo dentro do envelope suavizado.
             float brake = Target != null && Target.ThrottleInput < -0.5f
                 && Target.Speed > 10f ? 1.2f : 0f;
-            return 55f + Ease(_speedK) * 3f + _boostK * 4.5f - brake;
+            // Pass 4: parcela do turbo com ease — o FOV abre macio
+            // no comeco do envelope e so chega aos +4.5 no turbo
+            // cheio, sem o "soco" dos primeiros frames.
+            return 55f + Ease(_speedK) * 3f + Ease(_boostK) * 4.5f - brake;
         }
 
         public void Snap()
@@ -212,8 +233,10 @@ namespace KartFamilia
             // Turbo: envelope rapido na entrada (chute de FOV/distancia
             // junto do arranque) e saida lenta (sem tranco no fim).
             float boostTarget = Target.IsBoosting ? 1f : 0f;
+            // Pass 4: saida do envelope mais lenta (2.4 -> 2.0): o
+            // FOV/distancia assentam sem "murchar" no fim do turbo.
             _boostK = Mathf.Lerp(_boostK, boostTarget,
-                Blend(boostTarget > _boostK ? 7f : 2.4f, dt));
+                Blend(boostTarget > _boostK ? 7f : 2.0f, dt));
             _steerSmooth = Mathf.Lerp(_steerSmooth,
                 Mathf.Clamp(Target.SteerInput, -1f, 1f), Blend(7f, dt));
             // Vitrine so com kart travado e parado (menu/contagem);
@@ -276,8 +299,10 @@ namespace KartFamilia
             if (_cam != null)
             {
                 float targetFov = TargetFov();
+                // Pass 4: abertura acompanha o turbo mais de perto
+                // (5 -> 6.5) e o fechamento relaxa (2.2 -> 1.9).
                 _fov = Mathf.Lerp(_fov, targetFov,
-                    Blend(targetFov > _fov ? 5f : 2.2f, dt));
+                    Blend(targetFov > _fov ? 6.5f : 1.9f, dt));
                 _cam.fieldOfView = _fov;
             }
         }

@@ -37,6 +37,7 @@ namespace KartFamilia
         GUIStyle _startBtn, _rowName, _rowTime, _hudPos, _invisible;
         GUIStyle _titleInk, _subtitleInk, _hudSpeed, _banner;
         GUIStyle _countNum, _goText, _touchArrow, _chip, _diffSub, _dbg;
+        GUIStyle _rowWinner;
         Texture2D _whiteTex, _roundTex, _circleTex, _gradientTex;
         int _hudLastLap = 1;          // so desenho: banner de volta
         float _finalLapBannerUntil;   // so desenho (Time.time)
@@ -46,6 +47,20 @@ namespace KartFamilia
         float _hudPosChipUntil;       // so desenho (realtime)
         ItemKind _hudPrevItem = ItemKind.None; // so desenho: pop do item
         float _hudItemPopUntil;       // so desenho (realtime)
+        // Pass 4 (so desenho): transicao entre telas, selecao de
+        // piloto, entrada do aviso de sentido errado e do resultado.
+        // Relogio realtime: pausa/timeScale nunca congelam a animacao
+        // nem a contagem/fisica (o veu nao tem botao, nao bloqueia).
+        RaceState _uiPrevState = RaceState.Menu;
+        bool _uiStateInit;
+        float _uiTransStart = -10f;   // realtime
+        float _uiTransDur = 0.35f;
+        float _uiTransAlpha = 0.55f;
+        int _uiPrevPilot = -1;
+        float _uiPilotChangeAt = -10f; // realtime: barras do selecionado
+        bool _hudWrongWayShown;
+        float _hudWrongWaySince = -10f; // realtime
+        float _resultsShownAt = -10f;   // realtime: fileiras/confete
         // Apelidos da familia: progresso do frame anterior por slot, para
         // detectar o instante em que dois karts se cruzam (ver abaixo).
         readonly float[] _prevProgress = new float[GridSize];
@@ -603,6 +618,11 @@ namespace KartFamilia
         {
             Gold, new Color(0.85f, 0.88f, 0.92f), new Color(0.92f, 0.62f, 0.36f),
         };
+        static readonly Color[] ConfettiColors =
+        {
+            Gold, GoGreen, CoralRed, new Color(0.30f, 0.62f, 0.92f),
+            new Color(0.96f, 0.55f, 0.72f), TealMid,
+        };
 
         void EnsureStyles()
         {
@@ -638,6 +658,7 @@ namespace KartFamilia
             _chip = Style(20, true, TextAnchor.MiddleCenter, Color.white);
             _diffSub = Style(13, false, TextAnchor.MiddleCenter, Color.white);
             _dbg = Style(14, false, TextAnchor.MiddleCenter, Color.white);
+            _rowWinner = Style(27, true, TextAnchor.MiddleLeft, InkDark);
             _invisible = new GUIStyle();
         }
 
@@ -802,6 +823,133 @@ namespace KartFamilia
             GUI.color = old;
         }
 
+        // --- Pass 4: ajudantes de desenho (sem alocacao por frame) ---
+        static float EaseOut(float t)
+        {
+            t = Mathf.Clamp01(t);
+            float u = 1f - t;
+            return 1f - u * u * u;
+        }
+
+        // Pop com leve overshoot (chip de posicao, banner): passa de
+        // 1 no meio e assenta em 1, sem depender de fonte/glifo.
+        static float EaseOutBack(float t)
+        {
+            t = Mathf.Clamp01(t);
+            float u = t - 1f;
+            return 1f + 2.2f * u * u * u + 1.2f * u * u;
+        }
+
+        static Color WithAlpha(Color c, float a)
+        {
+            c.a = a;
+            return c;
+        }
+
+        // Faixa xadrez de bandeira (2 fileiras), deslizando devagar.
+        // So quadradinhos DrawSolid: nenhum glifo novo entra na tela.
+        void DrawCheckerStrip(Rect rect, float cell, float alpha)
+        {
+            if (rect.width <= 0f || cell <= 0f) return;
+            float off = (Time.realtimeSinceStartup * 14f) % (cell * 2f);
+            int n = Mathf.CeilToInt(rect.width / cell) + 2;
+            for (int row = 0; row < 2; row++)
+                for (int i = 0; i < n; i++)
+                {
+                    float x = rect.x - off + i * cell;
+                    float x0 = Mathf.Max(x, rect.x);
+                    float x1 = Mathf.Min(x + cell, rect.xMax);
+                    if (x1 <= x0) continue;
+                    bool dark = ((i + row) & 1) == 0;
+                    DrawSolid(new Rect(x0, rect.y + row * rect.height * 0.5f,
+                        x1 - x0, rect.height * 0.5f),
+                        dark ? WithAlpha(InkDark, alpha)
+                            : WithAlpha(CreamText, alpha));
+                }
+        }
+
+        // Triangulo em degraus de pixel: a fonte padrao do aparelho
+        // pode nao ter os glifos de seta (caixa vazia no Android), e
+        // nao ha fallback configurado; desenhado, sempre aparece.
+        void DrawTriangle(Rect rect, bool up, Color color)
+        {
+            const int steps = 5;
+            float sh = rect.height / steps;
+            for (int i = 0; i < steps; i++)
+            {
+                float frac = (i + 1f) / steps; // 0.2 .. 1
+                float wdt = rect.width * frac;
+                float y = up ? rect.yMax - (i + 1) * sh
+                    : rect.y + i * sh;
+                DrawSolid(new Rect(rect.center.x - wdt * 0.5f, y,
+                    wdt, sh + 0.5f), color);
+            }
+        }
+
+        // Seta lateral em degraus (botoes de direcao): mesmo motivo
+        // do DrawTriangle — glifo de seta pode faltar na fonte.
+        void DrawTriangleSide(Rect rect, bool right, Color color)
+        {
+            const int steps = 5;
+            float sw = rect.width / steps;
+            for (int i = 0; i < steps; i++)
+            {
+                float frac = (i + 1f) / steps;
+                float hgt = rect.height * frac;
+                float x = right ? rect.xMax - (i + 1) * sw
+                    : rect.x + i * sw;
+                DrawSolid(new Rect(x, rect.center.y - hgt * 0.5f,
+                    sw + 0.5f, hgt), color);
+            }
+        }
+
+        // Brilho varrendo um retangulo (titulo, item, vencedor):
+        // barrinhas verticais com queda de alfa, recortadas na mao
+        // no retangulo (sem BeginGroup/matriz, sem vazar p/ fora).
+        // phase 0..1 atravessa; fora disso nao desenha nada.
+        void DrawShine(Rect clip, float phase, float maxAlpha)
+        {
+            if (phase < 0f || phase > 1f || clip.width <= 0f) return;
+            float cx = Mathf.Lerp(clip.x - 24f, clip.xMax + 24f, phase);
+            float fade = Mathf.Sin(phase * Mathf.PI);
+            for (int i = -3; i <= 3; i++)
+            {
+                float bx = cx + i * 7f - 3.5f;
+                float x0 = Mathf.Max(bx, clip.x + 2f);
+                float x1 = Mathf.Min(bx + 7f, clip.xMax - 2f);
+                if (x1 <= x0) continue;
+                float a = maxAlpha * fade * (1f - Mathf.Abs(i) / 4f);
+                DrawSolid(new Rect(x0, clip.y + 2f, x1 - x0,
+                    Mathf.Max(0f, clip.height - 4f)),
+                    new Color(1f, 1f, 1f, a));
+            }
+        }
+
+        // Fase periodica do brilho: varre em sweepSec e descansa o
+        // resto do periodo (retorna >1 no descanso = nao desenha).
+        static float ShinePhase(float period, float sweepSec, float offset)
+        {
+            float t = (Time.realtimeSinceStartup + offset) % period;
+            return t / sweepSec;
+        }
+
+        // Veu de transicao entre telas (menu -> contagem -> corrida
+        // -> resultado -> menu): alfa caindo em <=0.35s de relogio
+        // realtime + filete dourado deslizando na base. Desenhado
+        // por cima SEM nenhum controle IMGUI: botoes/toque seguem
+        // valendo durante o veu e nenhum relogio de corrida muda.
+        void DrawTransition(float w, float h)
+        {
+            float t = (Time.realtimeSinceStartup - _uiTransStart)
+                / _uiTransDur;
+            if (t >= 1f) return;
+            float e = EaseOut(t);
+            DrawSolid(new Rect(0f, 0f, w, h),
+                WithAlpha(TealDark, _uiTransAlpha * (1f - e)));
+            DrawSolid(new Rect(0f, h - 5f, w * e, 5f),
+                WithAlpha(Gold, 0.85f * (1f - e)));
+        }
+
         static bool Hovering(Rect rect)
         {
             return rect.Contains(Event.current.mousePosition);
@@ -842,6 +990,27 @@ namespace KartFamilia
             GUI.matrix = Matrix4x4.TRS(Vector3.zero, Quaternion.identity, Vector3.one * scale);
             float w = Screen.width / scale;
             float h = Screen.height / scale;
+
+            // Transicao (so desenho): qualquer troca de tela dispara
+            // o veu; entrar em Racing e mais leve/curto para nao
+            // esconder o disco do VAI!. A selecao de piloto mora no
+            // proprio menu e anima nos cartoes, sem veu.
+            if (!_uiStateInit)
+            {
+                _uiStateInit = true;
+                _uiPrevState = _state;
+                _uiTransStart = Time.realtimeSinceStartup;
+            }
+            else if (_state != _uiPrevState)
+            {
+                _uiPrevState = _state;
+                _uiTransStart = Time.realtimeSinceStartup;
+                bool racing = _state == RaceState.Racing;
+                _uiTransDur = racing ? 0.25f : 0.35f;
+                _uiTransAlpha = racing ? 0.26f : 0.55f;
+                if (_state == RaceState.Finished)
+                    _resultsShownAt = _uiTransStart;
+            }
 
             if (_state == RaceState.Menu) DrawMenu(w, h);
             else
@@ -909,6 +1078,7 @@ namespace KartFamilia
                 if (_state == RaceState.Finished) DrawResults(w, h);
                 if (_paused) DrawPause(w, h);
             }
+            DrawTransition(w, h);
         }
 
         static string PilotTrait(string name)
@@ -940,8 +1110,27 @@ namespace KartFamilia
             float gridW = Mathf.Min(w - margin * 2f, 1220f);
             float x0 = (w - gridW) / 2f;
 
-            OutlineLabel(new Rect(0f, 4f + s.y, w, 60f),
-                "Kart da Família", _title, CreamText);
+            // Titulo vivo (pass 4): faixa xadrez deslizando no topo,
+            // balanco/respiracao suaves em torno do centro e brilho
+            // varrendo a cada ~4.5s. So rotulo: nenhum retangulo de
+            // botao se mexe. Centro util desloca com o notch lateral.
+            DrawCheckerStrip(new Rect(0f, 0f, w, 10f), 12f, 0.85f);
+            float nowT = Time.realtimeSinceStartup;
+            float titleCx = w / 2f + (s.x - s.z) * 0.5f;
+            float bob = Mathf.Sin(nowT * 1.6f) * 2.5f;
+            float breathe = 1f + 0.013f * Mathf.Sin(nowT * 1.6f + 0.9f);
+            ScaledLabel(new Vector2(titleCx, 34f + s.y + bob),
+                760f, 60f, "Kart da Família", _title, breathe, CreamText);
+            float shineW = Mathf.Min(560f, w - margin * 2f);
+            DrawShine(new Rect(titleCx - shineW * 0.5f, 8f + s.y + bob,
+                shineW, 52f), ShinePhase(4.5f, 0.9f, 0f), 0.16f);
+            // Troca de piloto: as barras do cartao novo enchem em
+            // cascata (ver DrawPilotCard); na abertura tambem anima.
+            if (_selectedPilot != _uiPrevPilot)
+            {
+                _uiPrevPilot = _selectedPilot;
+                _uiPilotChangeAt = nowT;
+            }
             float subW = Mathf.Min(620f, w - margin * 2f);
             var subPill = new Rect((w - subW) / 2f, 66f + s.y, subW, 30f);
             DrawRound(subPill, new Color(TealDark.r, TealDark.g, TealDark.b, 0.72f));
@@ -1050,21 +1239,42 @@ namespace KartFamilia
             // Sombra, brilho/borda dourada do selecionado e corpo creme
             DrawRound(new Rect(rect.x, rect.y + 5f, rect.width, rect.height),
                 ShadowInk);
+            float nowC = Time.realtimeSinceStartup;
             if (selected)
             {
-                DrawRound(new Rect(rect.x - 9f, rect.y - 9f,
-                    rect.width + 18f, rect.height + 18f),
-                    new Color(Gold.r, Gold.g, Gold.b, 0.32f));
+                // Brilho do selecionado respirando (pass 4): halo
+                // dourado pulsa em alfa e respiro, aro firme por cima.
+                float glow = 0.5f + 0.5f * Mathf.Sin(nowC * 4f);
+                float grow = 8f + 2.5f * glow;
+                DrawRound(new Rect(rect.x - grow, rect.y - grow,
+                    rect.width + grow * 2f, rect.height + grow * 2f),
+                    new Color(Gold.r, Gold.g, Gold.b, 0.20f + 0.16f * glow));
                 DrawRound(new Rect(rect.x - 4f, rect.y - 4f,
                     rect.width + 8f, rect.height + 8f), Gold);
             }
             else if (Hovering(rect))
             {
+                float glow = 0.5f + 0.5f * Mathf.Sin(nowC * 5f);
                 DrawRound(new Rect(rect.x - 2f, rect.y - 2f,
                     rect.width + 4f, rect.height + 4f),
-                    new Color(CreamText.r, CreamText.g, CreamText.b, 0.75f));
+                    new Color(CreamText.r, CreamText.g, CreamText.b,
+                        0.55f + 0.30f * glow));
             }
             DrawRound(rect, selected ? CreamSelected : CreamCard);
+            // Volume de brinquedo (pass 4): luz na borda esquerda,
+            // sombra interna na direita/base e veu da cor do kart
+            // subindo do rodape em 3 degraus (gradiente barato).
+            DrawSolid(new Rect(rect.x + 2f, rect.y + 46f, 3f,
+                Mathf.Max(0f, rect.height - 52f)),
+                new Color(1f, 1f, 1f, 0.55f));
+            DrawSolid(new Rect(rect.xMax - 5f, rect.y + 46f, 3f,
+                Mathf.Max(0f, rect.height - 52f)),
+                WithAlpha(InkDark, 0.10f));
+            for (int i = 0; i < 3; i++)
+                DrawSolid(new Rect(rect.x + 6f,
+                    rect.yMax - 10f - i * 7f,
+                    Mathf.Max(0f, rect.width - 12f), 7f),
+                    WithAlpha(def.KartColor, 0.05f + 0.04f * (2 - i)));
 
             // Faixa superior na cor do kart, escurecida conforme o
             // brilho dela para o nome creme ler em qualquer piloto
@@ -1076,6 +1286,17 @@ namespace KartFamilia
             band.a = 1f;
             DrawRound(new Rect(rect.x, rect.y, rect.width, 44f), band);
             DrawSolid(new Rect(rect.x, rect.y + 32f, rect.width, 12f), band);
+            // Faixa com listras de brilho + pe sombreado (pass 4):
+            // listras verticais alternadas dao o verniz do brinquedo
+            // sem textura nova; o nome/selo desenham por cima.
+            for (float sx = rect.x + 8f; sx < rect.xMax - 6f; sx += 22f)
+                DrawSolid(new Rect(sx, rect.y + 3f, 9f, 38f),
+                    new Color(1f, 1f, 1f, selected ? 0.10f : 0.07f));
+            DrawSolid(new Rect(rect.x, rect.y + 40f, rect.width, 4f),
+                WithAlpha(InkDark, 0.22f));
+            DrawSolid(new Rect(rect.x + 10f, rect.y + 3f,
+                Mathf.Max(0f, rect.width - 20f), 3f),
+                new Color(1f, 1f, 1f, 0.30f));
             ShadowLabel(new Rect(rect.x + 14f, rect.y + 4f, rect.width - 84f, 38f),
                 def.Name, _cardName);
             // Selo com contraste garantido: VOCÊ dourado, GATO teal,
@@ -1116,14 +1337,34 @@ namespace KartFamilia
                 {
                     DrawRound(track, BarTrack);
                     Color fill = value >= 8 ? GoldDeep : band;
+                    // Selecionado recem-trocado: barras enchem em
+                    // cascata (0.05s entre atributos, 0.45s cada).
+                    float fillK = selected
+                        ? EaseOut((nowC - _uiPilotChangeAt - k * 0.05f)
+                            / 0.45f)
+                        : 1f;
                     float fw = Mathf.Min(track.width,
-                        Mathf.Max(11f, track.width * value / 10f));
-                    DrawRound(new Rect(track.x, track.y, fw, track.height), fill);
-                    DrawRound(new Rect(track.x, track.y, fw, 5f),
-                        new Color(1f, 1f, 1f, 0.28f));
-                    DrawSolid(new Rect(track.x + track.width * 0.5f - 1f,
-                        track.y, 2f, track.height),
-                        new Color(CreamCard.r, CreamCard.g, CreamCard.b, 0.85f));
+                        Mathf.Max(11f * fillK,
+                            track.width * value / 10f * fillK));
+                    if (fw > 1f)
+                    {
+                        DrawRound(new Rect(track.x, track.y, fw,
+                            track.height), fill);
+                        DrawRound(new Rect(track.x, track.y, fw, 5f),
+                            new Color(1f, 1f, 1f, 0.28f));
+                        // Ponta acesa enquanto enche (pass 4).
+                        if (fillK < 1f)
+                            DrawCircle(new Rect(track.x + fw - 6f,
+                                track.y - 1f, 12f, 13f),
+                                WithAlpha(Gold, 0.85f));
+                    }
+                    // Marcas de escala a cada 2.5 (pass 4).
+                    for (int tick = 1; tick < 4; tick++)
+                        DrawSolid(new Rect(
+                            track.x + track.width * tick * 0.25f - 1f,
+                            track.y, 2f, track.height),
+                            new Color(CreamCard.r, CreamCard.g,
+                                CreamCard.b, tick == 2 ? 0.85f : 0.55f));
                 }
                 GUI.Label(new Rect(bx + colW - 22f, by, 22f, 20f),
                     value.ToString(), _attrVal);
@@ -1195,12 +1436,31 @@ namespace KartFamilia
             if (_player.Def != null)
                 DrawRound(new Rect(panel.x + 10f, panel.y + 14f, 6f, 90f),
                     _player.Def.KartColor);
-            ShadowLabel(new Rect(panel.x + 28f, panel.y + 8f, 110f, 56f),
+            // Numero da posicao da um pulinho quando ela muda.
+            float chipAge = 1.4f - (_hudPosChipUntil - now);
+            float posBounce = _hudPosDelta != 0 && chipAge >= 0f
+                && chipAge < 0.35f
+                ? Mathf.Sin(chipAge / 0.35f * Mathf.PI) * 3.5f : 0f;
+            ShadowLabel(new Rect(panel.x + 28f,
+                panel.y + 8f - posBounce, 110f, 56f),
                 _player.Position + "º", _hudPos);
             GUI.Label(new Rect(panel.x + 106f, panel.y + 32f, 70f, 30f),
                 "de " + GridSize, _small);
             var lapPill = new Rect(panel.x + 196f, panel.y + 18f, 112f, 38f);
             bool finalLap = _player.Lap >= TotalLaps;
+            if (finalLap && _state == RaceState.Racing)
+            {
+                // Pilula da ultima volta pulsa com halo dourado.
+                float pulse = 0.5f + 0.5f * Mathf.Sin(now * 5f);
+                DrawRound(new Rect(lapPill.x - 4f, lapPill.y - 4f,
+                    lapPill.width + 8f, lapPill.height + 8f),
+                    WithAlpha(Gold, 0.22f + 0.28f * pulse));
+                float grow = 1f + 0.035f * pulse;
+                lapPill = new Rect(
+                    lapPill.center.x - lapPill.width * grow * 0.5f,
+                    lapPill.center.y - lapPill.height * grow * 0.5f,
+                    lapPill.width * grow, lapPill.height * grow);
+            }
             DrawRound(lapPill, finalLap ? Gold : TealMid);
             Color old = GUI.contentColor;
             GUI.contentColor = finalLap ? InkDark : CreamText;
@@ -1208,20 +1468,36 @@ namespace KartFamilia
                 + "/" + TotalLaps, _smallCenter);
             GUI.contentColor = old;
 
-            // Chip +1/-1 subindo e sumindo ao lado da posicao.
+            // Chip +1/-1 (pass 4): entra deslizando da esquerda com
+            // pop (overshoot), sobe e some. A seta e desenhada em
+            // degraus de pixel — sem depender de glifo da fonte.
             if (now < _hudPosChipUntil && _hudPosDelta != 0)
             {
                 float remain = _hudPosChipUntil - now;
-                float rise = (1.4f - remain) * 9f;
-                float alpha = Mathf.Clamp01(remain / 0.45f);
+                float age = 1.4f - remain;
+                float rise = age * 9f;
+                float alpha = Mathf.Clamp01(remain / 0.45f)
+                    * EaseOut(age / 0.12f);
+                float pop = EaseOutBack(age / 0.28f);
+                float slide = (1f - EaseOut(age / 0.22f)) * -12f;
                 Color chipBg = _hudPosDelta > 0 ? GoGreen : CoralRed;
                 chipBg.a = 0.94f * alpha;
-                var chip = new Rect(panel.x + 140f, panel.y + 14f - rise,
-                    58f, 30f);
+                float cw = 58f * pop, chh = 30f * pop;
+                var chip = new Rect(panel.x + 168f - cw * 0.5f + slide,
+                    panel.y + 29f - chh * 0.5f - rise, cw, chh);
+                DrawRound(new Rect(chip.x, chip.y + 3f,
+                    chip.width, chip.height),
+                    WithAlpha(ShadowInk, ShadowInk.a * alpha));
                 DrawRound(chip, chipBg);
+                DrawTriangle(new Rect(chip.x + 7f * pop,
+                    chip.center.y - 6f * pop, 13f * pop, 12f * pop),
+                    _hudPosDelta > 0,
+                    new Color(CreamText.r, CreamText.g, CreamText.b, alpha));
                 GUI.contentColor = new Color(CreamText.r, CreamText.g,
                     CreamText.b, alpha);
-                GUI.Label(chip, (_hudPosDelta > 0 ? "▲ +" : "▼ -")
+                GUI.Label(new Rect(chip.x + 18f * pop, chip.y,
+                    chip.width - 18f * pop, chip.height),
+                    (_hudPosDelta > 0 ? "+" : "-")
                     + Mathf.Abs(_hudPosDelta), _chip);
                 GUI.contentColor = old;
             }
@@ -1263,6 +1539,12 @@ namespace KartFamilia
             DrawCircle(new Rect(slot.center.x - dotD * 0.22f,
                 slot.center.y - dotD * 0.30f, dotD * 0.30f, dotD * 0.30f),
                 new Color(1f, 1f, 1f, 0.45f));
+            // Brilho varrendo a casinha (pass 4): rapido na roleta,
+            // calmo com item guardado, nenhum sem item.
+            if (roulette)
+                DrawShine(slot, ShinePhase(0.9f, 0.45f, 0f), 0.30f);
+            else if (_player.HeldItem != ItemKind.None)
+                DrawShine(slot, ShinePhase(2.8f, 0.7f, 0.4f), 0.26f);
             GUI.contentColor = SkyText;
             GUI.Label(new Rect(panel.x + 86f, panel.y + 64f, 120f, 20f),
                 "ITEM", _diffSub);
@@ -1283,13 +1565,30 @@ namespace KartFamilia
             var bar = new Rect(speed.x + 18f, speed.y + 60f,
                 speed.width - 36f, 10f);
             DrawRound(bar, TealDark);
-            float fillW = bar.width * Mathf.Clamp01(kmh / 125f);
-            if (fillW > 4f)
+            // Barra segmentada em gradiente (pass 4): teal -> verde
+            // -> dourado -> coral conforme o segmento; no turbo os
+            // segmentos acesos pulsam dourados. Mesmo retangulo.
+            float fillK = Mathf.Clamp01(kmh / 125f);
+            const int segs = 12;
+            float segW = bar.width / segs;
+            for (int i = 0; i < segs; i++)
             {
-                DrawRound(new Rect(bar.x, bar.y, fillW, bar.height),
-                    _player.IsBoosting ? Gold
-                        : new Color(0.38f, 0.76f, 0.80f));
-                DrawRound(new Rect(bar.x, bar.y, fillW, 4f),
+                float segFill = Mathf.Clamp01(fillK * segs - i);
+                if (segFill <= 0f) continue;
+                float tSeg = i / (segs - 1f);
+                Color segColor = tSeg < 0.5f
+                    ? Color.Lerp(new Color(0.38f, 0.76f, 0.80f),
+                        GoGreen, tSeg * 2f)
+                    : Color.Lerp(GoGreen,
+                        tSeg < 0.82f ? Gold : CoralRed,
+                        (tSeg - 0.5f) * 2f);
+                if (_player.IsBoosting)
+                    segColor = Color.Lerp(segColor, Gold,
+                        0.55f + 0.35f * Mathf.Sin(now * 10f - i * 0.7f));
+                var seg = new Rect(bar.x + i * segW + 1f, bar.y + 1f,
+                    Mathf.Max(0f, (segW - 2f) * segFill), bar.height - 2f);
+                DrawRound(seg, segColor);
+                DrawRound(new Rect(seg.x, seg.y, seg.width, 3f),
                     new Color(1f, 1f, 1f, 0.30f));
             }
             GUI.Label(new Rect(speed.x + 18f, speed.y + 78f, 150f, 30f),
@@ -1313,9 +1612,23 @@ namespace KartFamilia
             {
                 bool isFinal = _player.Lap >= TotalLaps;
                 float bw = isFinal ? 480f : 360f;
-                float alpha = Mathf.Clamp01(
-                    (_finalLapBannerUntil - Time.time) / 0.4f);
-                var banner = new Rect(cx - bw * 0.5f, h * 0.15f + s.y, bw, 64f);
+                float remainB = _finalLapBannerUntil - Time.time;
+                float alpha = Mathf.Clamp01(remainB / 0.4f);
+                // Entrada com pop; ultima volta ganha halo pulsante
+                // e faixas xadrez no topo/base da placa (pass 4).
+                float ageB = (isFinal ? 2.5f : 1.8f) - remainB;
+                float popB = 0.92f + 0.08f * EaseOutBack(ageB / 0.32f);
+                bw *= popB;
+                float bh = 64f * popB;
+                var banner = new Rect(cx - bw * 0.5f,
+                    h * 0.15f + s.y + (64f - bh) * 0.5f, bw, bh);
+                if (isFinal)
+                {
+                    float halo = 0.5f + 0.5f * Mathf.Sin(now * 6f);
+                    DrawRound(new Rect(banner.x - 6f, banner.y - 6f,
+                        banner.width + 12f, banner.height + 12f),
+                        WithAlpha(Gold, (0.18f + 0.20f * halo) * alpha));
+                }
                 DrawRound(new Rect(banner.x, banner.y + 5f,
                     banner.width, banner.height),
                     new Color(ShadowInk.r, ShadowInk.g, ShadowInk.b,
@@ -1323,6 +1636,15 @@ namespace KartFamilia
                 Color bg = isFinal ? Gold : TealPanel;
                 bg.a = (isFinal ? 0.94f : 0.88f) * alpha;
                 DrawRound(banner, bg);
+                if (isFinal)
+                {
+                    DrawCheckerStrip(new Rect(banner.x + 14f,
+                        banner.y + 5f, banner.width - 28f, 8f),
+                        9f, 0.75f * alpha);
+                    DrawCheckerStrip(new Rect(banner.x + 14f,
+                        banner.yMax - 13f, banner.width - 28f, 8f),
+                        9f, 0.75f * alpha);
+                }
                 Color fg = isFinal ? InkDark : CreamText;
                 fg.a = alpha;
                 OutlineLabel(banner, _lapBannerText, _banner, fg);
@@ -1330,16 +1652,32 @@ namespace KartFamilia
 
             if (_player.WrongWay)
             {
+                if (!_hudWrongWayShown)
+                {
+                    _hudWrongWayShown = true;
+                    _hudWrongWaySince = now;
+                }
                 float a = 0.78f + 0.22f
                     * Mathf.Sin(Time.realtimeSinceStartup * 10f);
-                var banner = new Rect(cx - 270f, h * 0.25f + s.y, 540f, 68f);
+                // Entrada deslizando de cima + disco do "!" pulsando
+                // com anel (pass 4); posicao final e a de sempre.
+                float slideIn = (1f - EaseOut(
+                    (now - _hudWrongWaySince) / 0.25f)) * -16f;
+                var banner = new Rect(cx - 270f,
+                    h * 0.25f + s.y + slideIn, 540f, 68f);
                 DrawRound(new Rect(banner.x - 3f, banner.y - 3f,
                     banner.width + 6f, banner.height + 6f),
                     new Color(CreamText.r, CreamText.g, CreamText.b, 0.9f * a));
                 Color bg = CoralRed; bg.a = a;
                 DrawRound(banner, bg);
-                var bang = new Rect(banner.x + 16f, banner.center.y - 21f,
-                    42f, 42f);
+                float discPulse = 1f + 0.13f
+                    * Mathf.Sin(Time.realtimeSinceStartup * 10f);
+                float discD = 42f * discPulse;
+                var bang = new Rect(banner.x + 37f - discD * 0.5f,
+                    banner.center.y - discD * 0.5f, discD, discD);
+                DrawCircle(new Rect(bang.x - 5f, bang.y - 5f,
+                    discD + 10f, discD + 10f),
+                    WithAlpha(CreamText, 0.35f * a));
                 DrawCircle(bang, CreamCard);
                 GUI.contentColor = CoralRed;
                 GUI.Label(bang, "!", _banner);
@@ -1348,6 +1686,7 @@ namespace KartFamilia
                     banner.width - 52f, banner.height),
                     "SENTIDO ERRADO!", _banner, CreamText);
             }
+            else _hudWrongWayShown = false;
         }
 
         // Linha de diagnostico (ligada nesta build): estado, relogio,
@@ -1406,7 +1745,12 @@ namespace KartFamilia
                 Mathf.Max(0f, face.width - 16f), 3f), PanelEdge);
             Color old = GUI.contentColor;
             GUI.contentColor = active ? InkDark : CreamText;
-            GUI.Label(face, text, style);
+            if (text == "◀" || text == "▶")
+                DrawTriangleSide(new Rect(face.center.x - 17f,
+                    face.center.y - 21f, 34f, 42f), text == "▶",
+                    active ? InkDark : CreamText);
+            else
+                GUI.Label(face, text, style);
             GUI.contentColor = old;
         }
 
@@ -1451,38 +1795,114 @@ namespace KartFamilia
             float rowY = y + 118f;
             float rowH = Mathf.Max(20f, Mathf.Min(42f, (ph - 118f - 96f) / GridSize));
             var medalColors = MedalColors; // estatico, idem
+            float nowR = Time.realtimeSinceStartup;
             for (int i = 0; i < standings.Count; i++)
             {
                 var k = standings[i];
                 if (k == null) continue;
-                var row = new Rect(x + 28f, rowY + i * rowH, pw - 56f, rowH - 6f);
+                // Revelacao em cascata (pass 4): cada fileira entra
+                // deslizando da direita com fade, 0.07s apos a outra.
+                // Botoes abaixo nao esperam: clicaveis desde ja.
+                float reveal = EaseOut(
+                    (nowR - _resultsShownAt - i * 0.07f) / 0.35f);
+                if (reveal <= 0f) continue;
+                float slideX = (1f - reveal) * 40f;
+                var row = new Rect(x + 28f + slideX, rowY + i * rowH,
+                    pw - 56f, rowH - 6f);
+                // Degrau de podio atras dos 3 primeiros: bloco na cor
+                // da medalha, mais alto p/ o vencedor (pass 4).
+                if (i < 3)
+                {
+                    float stepH = row.height * (i == 0 ? 1f
+                        : i == 1 ? 0.78f : 0.58f);
+                    DrawRound(new Rect(row.x, row.yMax - stepH,
+                        row.width, stepH),
+                        WithAlpha(medalColors[i],
+                            (i == 0 ? 0.34f : 0.22f) * reveal));
+                    DrawSolid(new Rect(row.x, row.yMax - stepH,
+                        row.width, 3f),
+                        WithAlpha(medalColors[i], 0.85f * reveal));
+                }
                 if (k.IsPlayer)
                 {
                     DrawRound(new Rect(row.x - 3f, row.y - 3f,
-                        row.width + 6f, row.height + 6f), Gold);
-                    DrawRound(row, new Color(Gold.r, Gold.g, Gold.b, 0.34f));
+                        row.width + 6f, row.height + 6f),
+                        WithAlpha(Gold, reveal));
+                    DrawRound(row, new Color(Gold.r, Gold.g, Gold.b,
+                        0.34f * reveal));
                 }
-                else if (i % 2 == 0)
+                else if (i >= 3 && i % 2 == 0)
                     DrawRound(row, new Color(InkDark.r, InkDark.g,
-                        InkDark.b, 0.06f));
+                        InkDark.b, 0.06f * reveal));
                 // Medalha (1o-3o) ou numero teal, barra na cor do kart
                 float d = Mathf.Min(34f, row.height - 4f);
                 var medal = new Rect(row.x + 8f, row.center.y - d * 0.5f, d, d);
-                DrawCircle(new Rect(medal.x, medal.y + 2f, d, d), ShadowInk);
-                DrawCircle(medal, i < 3 ? medalColors[i] : TealMid);
+                if (i == 0)
+                {
+                    // Vencedor: halo pulsante + coroinha de pixel.
+                    float halo = 0.5f + 0.5f * Mathf.Sin(nowR * 4f);
+                    DrawCircle(new Rect(medal.x - 5f, medal.y - 5f,
+                        d + 10f, d + 10f),
+                        WithAlpha(Gold, (0.25f + 0.30f * halo) * reveal));
+                    for (int cix = 0; cix < 3; cix++)
+                        DrawSolid(new Rect(medal.x + 3f + cix * (d - 12f) * 0.5f,
+                            medal.y - 7f - (cix == 1 ? 3f : 0f), 6f,
+                            7f + (cix == 1 ? 3f : 0f)),
+                            WithAlpha(GoldDeep, reveal));
+                }
+                DrawCircle(new Rect(medal.x, medal.y + 2f, d, d),
+                    WithAlpha(ShadowInk, ShadowInk.a * reveal));
+                DrawCircle(medal, WithAlpha(
+                    i < 3 ? medalColors[i] : TealMid, reveal));
                 Color old = GUI.contentColor;
-                GUI.contentColor = i < 3 ? InkDark : CreamText;
+                GUI.contentColor = WithAlpha(
+                    i < 3 ? InkDark : CreamText, reveal);
                 GUI.Label(medal, (i + 1).ToString(), _badge);
-                GUI.contentColor = old;
+                GUI.contentColor = new Color(1f, 1f, 1f, reveal);
                 DrawRound(new Rect(row.x + 52f, row.y + 6f, 7f,
                     Mathf.Max(0f, row.height - 12f)),
-                    k.Def != null ? k.Def.KartColor : Color.gray);
+                    WithAlpha(k.Def != null ? k.Def.KartColor
+                        : Color.gray, reveal));
                 GUI.Label(new Rect(row.x + 70f, row.y, row.width - 240f, row.height),
                     (k.Def != null ? k.Def.Name : "-")
-                    + (k.IsPlayer ? "  (você)" : ""), _rowName);
+                    + (k.IsPlayer ? "  (você)" : ""),
+                    i == 0 ? _rowWinner : _rowName);
                 string time = k.Finished ? FormatTime(k.FinishTime) : "correndo...";
                 GUI.Label(new Rect(row.xMax - 168f, row.y, 152f, row.height),
                     time, _rowTime);
+                GUI.contentColor = old;
+                if (i == 0)
+                    DrawShine(row, ShinePhase(3.2f, 0.8f, 0.6f),
+                        0.20f * reveal);
+            }
+            // Confete barato (pass 4): 42 pontinhos deterministicos
+            // caindo dentro da placa por ~2.6s; sem alocacao, sem
+            // fisica, some sozinho. Botoes desenham por cima.
+            float confAge = nowR - _resultsShownAt;
+            if (confAge >= 0f && confAge < 2.6f)
+            {
+                float confAlpha = Mathf.Clamp01((2.6f - confAge) / 0.6f);
+                for (int i = 0; i < 42; i++)
+                {
+                    float fx = Mathf.Repeat(
+                        Mathf.Sin(i * 12.9898f) * 43758.5453f, 1f);
+                    float fy = Mathf.Repeat(
+                        Mathf.Sin(i * 78.233f) * 12543.123f, 1f);
+                    float fallH = Mathf.Max(60f, ph - 200f);
+                    float cyy = y + 112f + Mathf.Repeat(
+                        fy * fallH + confAge * (46f + (i % 5) * 15f),
+                        fallH);
+                    float cxx = x + 24f + fx * (pw - 48f)
+                        + Mathf.Sin(nowR * 3f + i * 1.7f) * 6f;
+                    float cs = 5f + (i % 3) * 2f;
+                    Color cc = WithAlpha(
+                        ConfettiColors[i % ConfettiColors.Length],
+                        0.85f * confAlpha);
+                    if ((i & 1) == 0)
+                        DrawCircle(new Rect(cxx, cyy, cs, cs), cc);
+                    else
+                        DrawSolid(new Rect(cxx, cyy, cs, cs * 0.6f), cc);
+                }
             }
 
             float btnY = y + ph - 78f;
