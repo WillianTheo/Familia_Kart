@@ -42,6 +42,12 @@ namespace KartFamilia
         // detectar o instante em que dois karts se cruzam (ver abaixo).
         readonly float[] _prevProgress = new float[GridSize];
         bool _progressInit;
+        // Diagnostico na tela (build #4: corrida comecava mas nenhum
+        // kart acelerava). Linha pequena no topo durante a corrida;
+        // qualquer excecao capturada aparece nela para foto do Willian.
+        string _lastError = "";
+        int _frameCount;
+        float _lastDt;
 
         public void Init(TrackSpline track, ItemManager items, ChaseCamera cam, Transform kartRoot)
         {
@@ -173,11 +179,25 @@ namespace KartFamilia
                 SetPaused(true);
         }
 
+        void NoteError(string stage, System.Exception e)
+        {
+            _lastError = stage + ": " + e.GetType().Name + " " + e.Message;
+            Debug.LogException(e);
+        }
+
         void Update()
         {
-            // Teto de dt: um soluco (ou volta do segundo plano) nao pode
-            // teleportar o kart dezenas de metros num frame so.
-            float dt = Mathf.Min(Time.deltaTime, 1f / 30f);
+            _frameCount++;
+            // dt em tempo NAO escalado (build #4: contagem completava
+            // mas nenhum kart acelerava, nem IA). A contagem ja era
+            // imune a timeScale zerado; a fisica nao era: dt vinha de
+            // Time.deltaTime, que e 0 com timeScale 0, e o dt era lido
+            // ANTES da cura abaixo. Agora fisica, IA e itens usam o
+            // mesmo relogio da contagem. A pausa de verdade continua
+            // congelando tudo pelo retorno antecipado em _paused, e o
+            // teto de 1/30 impede teleporte apos soluco/segundo plano.
+            float dt = Mathf.Min(Time.unscaledDeltaTime, 1f / 30f);
+            _lastDt = dt;
 
             // Cura de dessincronia: se o timeScale ficou em 0 sem o
             // jogo estar pausado (build #3: contagem travada no "3"
@@ -214,34 +234,68 @@ namespace KartFamilia
             if (_goTimer > 0f && !_paused)
                 _goTimer -= Mathf.Min(Time.unscaledDeltaTime, 0.1f);
 
-            PlayerInputReader.PollTouch();
-            if ((_state == RaceState.Racing || _state == RaceState.Countdown)
-                && (Input.GetKeyDown(KeyCode.Escape) || Input.GetKeyDown(KeyCode.P)
-                || Input.GetKeyDown(KeyCode.JoystickButton7)
-                || PlayerInputReader.TouchPausePressed))
+            // Nenhuma excecao pode bloquear a fisica (build #4: se a
+            // leitura de toque/teclado/gamepad ou a IA lancasse algo
+            // todo frame no aparelho, a contagem completava mas os
+            // karts nunca andavam, sem nenhum aviso na tela). Cada
+            // etapa vai isolada; o erro aparece na linha de debug.
+            try
             {
-                SetPaused(!_paused);
+                PlayerInputReader.PollTouch();
+                if ((_state == RaceState.Racing || _state == RaceState.Countdown)
+                    && (Input.GetKeyDown(KeyCode.Escape) || Input.GetKeyDown(KeyCode.P)
+                    || Input.GetKeyDown(KeyCode.JoystickButton7)
+                    || PlayerInputReader.TouchPausePressed))
+                {
+                    SetPaused(!_paused);
+                }
             }
+            catch (System.Exception e) { NoteError("toque", e); }
             if (_paused) return;
 
             bool racing = _state == RaceState.Racing;
+            // Destrava automatica: em Racing nenhum kart fica com os
+            // controles travados (quem terminou e a unica excecao).
+            if (racing)
+                foreach (var k in _karts)
+                    if (!k.Finished) k.ControlsLocked = false;
             if (racing && _player != null)
-                PlayerInputReader.Read(_player, _items);
+            {
+                try { PlayerInputReader.Read(_player, _items); }
+                catch (System.Exception e)
+                {
+                    NoteError("entrada", e);
+                    // Reserva: botoes de toque direto, sem teclado/gamepad.
+                    _player.SteerInput = (PlayerInputReader.TouchRight ? 1f : 0f)
+                        - (PlayerInputReader.TouchLeft ? 1f : 0f);
+                    _player.ThrottleInput = PlayerInputReader.TouchBrake ? -1f
+                        : PlayerInputReader.TouchGas ? 1f : 0f;
+                }
+            }
 
             var diff = Difficulties.Get(_difficulty);
             if (racing && _player != null)
             {
                 foreach (var pair in _ai)
                 {
-                    // Quem ja terminou continua circulando em ritmo modesto
-                    // (sem item/elastico) em vez de parar na pista e bloquear
-                    // quem ainda esta chegando. So enquanto o jogador corre:
-                    // quando ele termina, todos deslizam atras do painel,
-                    // como antes.
-                    if (!pair.Key.Finished)
-                        pair.Value.Tick(dt, diff, _player.TotalProgress, _items);
-                    else
-                        pair.Value.TickFinished(dt);
+                    try
+                    {
+                        // Quem ja terminou continua circulando em ritmo modesto
+                        // (sem item/elastico) em vez de parar na pista e bloquear
+                        // quem ainda esta chegando. So enquanto o jogador corre:
+                        // quando ele termina, todos deslizam atras do painel,
+                        // como antes.
+                        if (!pair.Key.Finished)
+                            pair.Value.Tick(dt, diff, _player.TotalProgress, _items);
+                        else
+                            pair.Value.TickFinished(dt);
+                    }
+                    catch (System.Exception e)
+                    {
+                        NoteError("ia", e);
+                        // Reserva: pelo menos acelera em frente.
+                        if (!pair.Key.Finished) pair.Key.ThrottleInput = 1f;
+                    }
                 }
             }
 
@@ -254,16 +308,25 @@ namespace KartFamilia
             for (int s = 0; s < steps; s++)
             {
                 foreach (var kart in _karts)
-                    kart.Tick(subDt, racing);
+                {
+                    try { kart.Tick(subDt, racing); }
+                    catch (System.Exception e) { NoteError("kart", e); }
+                }
 
                 for (int i = 0; i < _karts.Count; i++)
                     for (int j = i + 1; j < _karts.Count; j++)
-                        _karts[i].CollideWith(_karts[j]);
+                    {
+                        try { _karts[i].CollideWith(_karts[j]); }
+                        catch (System.Exception e) { NoteError("colisao", e); }
+                    }
             }
 
-            _items.Tick(dt, racing);
+            try { _items.Tick(dt, racing); }
+            catch (System.Exception e) { NoteError("itens", e); }
 
             // Motor/efeitos continuos do jogador + avisos de volta/posicao.
+            try
+            {
             if (_player != null && _state != RaceState.Menu)
             {
                 GameAudio.UpdateEngine(
@@ -295,6 +358,8 @@ namespace KartFamilia
             // deslizam atras do painel.
             if (_state != RaceState.Finished) UpdatePositions();
             if (racing) CheckNicknameCrossings();
+            }
+            catch (System.Exception e) { NoteError("som/posicoes", e); }
 
             if (racing)
             {
@@ -594,6 +659,7 @@ namespace KartFamilia
             else
             {
                 DrawHud(w, h);
+                DrawDebugLine(w, h);
                 if (_state == RaceState.Countdown)
                 {
                     string txt = _countdown > 2.6f ? "3" : _countdown > 1.6f ? "2" : "1";
@@ -862,6 +928,35 @@ namespace KartFamilia
                 var banner = new Rect(w / 2f - 260f, h * 0.22f, 520f, 64f);
                 DrawRound(banner, new Color(0.88f, 0.22f, 0.20f, a));
                 ShadowLabel(banner, "SENTIDO ERRADO!", _title);
+            }
+        }
+
+        // Linha de diagnostico (ligada nesta build): estado, relogio,
+        // entrada e velocidade numa foto so. Sai quando o Willian
+        // confirmar a corrida andando no aparelho.
+        void DrawDebugLine(float w, float h)
+        {
+            if (_player == null) return;
+            float aiThrottle = 0f;
+            foreach (var pair in _ai) { aiThrottle = pair.Key.ThrottleInput; break; }
+            string line = "DBG " + _state
+                + " pausa=" + (_paused ? "S" : "N")
+                + " ts=" + Time.timeScale.ToString("0.00")
+                + " dt=" + _lastDt.ToString("0.000")
+                + " acel=" + _player.ThrottleInput.ToString("0.00")
+                + " dir=" + _player.SteerInput.ToString("0.00")
+                + " vel=" + _player.Speed.ToString("0.0")
+                + " trava=" + (_player.ControlsLocked ? "S" : "N")
+                + " ia=" + aiThrottle.ToString("0.00")
+                + " f=" + _frameCount;
+            var rect = new Rect(w / 2f - 330f, 76f, 660f, 30f);
+            DrawRound(rect, new Color(0f, 0f, 0f, 0.55f));
+            GUI.Label(rect, line, _smallCenter);
+            if (!string.IsNullOrEmpty(_lastError))
+            {
+                var er = new Rect(w / 2f - 430f, 108f, 860f, 30f);
+                DrawRound(er, new Color(0.55f, 0.08f, 0.08f, 0.92f));
+                GUI.Label(er, "ERRO " + _lastError, _smallCenter);
             }
         }
 

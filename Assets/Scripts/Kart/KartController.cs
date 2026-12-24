@@ -149,6 +149,11 @@ namespace KartFamilia
         public void Tick(float dt, bool racing)
         {
             if (_track == null || Def == null) return;
+            // NaN nunca congela/some com o kart: zera e segue.
+            if (float.IsNaN(Velocity.x) || float.IsNaN(Velocity.z)
+                || float.IsInfinity(Velocity.x) || float.IsInfinity(Velocity.z))
+                Velocity = Vector3.zero;
+            if (float.IsNaN(Heading) || float.IsInfinity(Heading)) Heading = 0f;
             if (racing && !Finished) RaceTime += dt;
             _boostTime -= dt;
             if (_spinTime > 0f)

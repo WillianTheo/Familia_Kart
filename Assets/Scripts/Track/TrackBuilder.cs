@@ -206,6 +206,74 @@ namespace KartFamilia
             return go.transform;
         }
 
+        // Letras 3x5 de bloquinhos para a faixa de largada, nas duas
+        // faces. Sem TextMesh/fonte: geometria pura, combinada depois.
+        static void BuildBannerLetters(Transform root, Vector3 p, Vector3 tan, Vector3 right)
+        {
+            var glyphs = new Dictionary<char, string[]>
+            {
+                { 'K', new[] { "#.#", "#.#", "##.", "#.#", "#.#" } },
+                { 'A', new[] { ".#.", "#.#", "###", "#.#", "#.#" } },
+                { 'R', new[] { "##.", "#.#", "##.", "#.#", "#.#" } },
+                { 'T', new[] { "###", ".#.", ".#.", ".#.", ".#." } },
+                { 'D', new[] { "##.", "#.#", "#.#", "#.#", "##." } },
+                { 'F', new[] { "###", "#..", "##.", "#..", "#.." } },
+                { 'M', new[] { "#.#", "###", "#.#", "#.#", "#.#" } },
+                { 'I', new[] { "###", ".#.", ".#.", ".#.", "###" } },
+                { 'L', new[] { "#..", "#..", "#..", "#..", "###" } },
+                { ' ', new[] { "...", "...", "...", "...", "..." } },
+            };
+            const string text = "KART DA FAMILIA";
+            const float px = 0.17f;          // tamanho do bloquinho
+            const float pitch = px * 4f;     // letra 3 + 1 de respiro
+            float totalW = pitch * text.Length - px;
+            var ink = new Color(0.10f, 0.20f, 0.34f);
+            var blocks = new List<GameObject>();
+            for (int face = -1; face <= 1; face += 2)
+            {
+                // Quem olha a face ve as letras da esquerda para a
+                // direita: face de tras (face=-1) cresce ao longo de
+                // +right; a da frente, ao longo de -right.
+                float dir = -face;
+                for (int ci = 0; ci < text.Length; ci++)
+                {
+                    string[] glyph;
+                    if (!glyphs.TryGetValue(text[ci], out glyph)) continue;
+                    float x0 = -totalW * 0.5f + ci * pitch;
+                    for (int row = 0; row < 5; row++)
+                        for (int col = 0; col < 3; col++)
+                        {
+                            if (glyph[row][col] != '#') continue;
+                            Vector3 pos = p
+                                + Vector3.up * (7.6f + (2 - row) * px)
+                                + right * (dir * (x0 + col * px))
+                                + tan * (face * 0.23f);
+                            var block = Visuals.Box("LetraFaixa", root, pos,
+                                new Vector3(px * 0.92f, px * 0.92f, 0.08f), ink);
+                            block.transform.rotation =
+                                Quaternion.LookRotation(tan, Vector3.up);
+                            Visuals.NoShadow(block, true);
+                            blocks.Add(block);
+                        }
+                    // Acento do I de FAMILIA (penultima letra util):
+                    // bloquinho inclinado nao da; um pontinho acima basta.
+                    if (ci == 12)
+                    {
+                        Vector3 pos = p + Vector3.up * (7.6f + 3.1f * px)
+                            + right * (dir * (x0 + px))
+                            + tan * (face * 0.23f);
+                        var accent = Visuals.Box("AcentoFaixa", root, pos,
+                            new Vector3(px * 0.92f, px * 0.6f, 0.08f), ink);
+                        accent.transform.rotation =
+                            Quaternion.LookRotation(tan, Vector3.up);
+                        Visuals.NoShadow(accent, true);
+                        blocks.Add(accent);
+                    }
+                }
+            }
+            Visuals.CombineStatic(root, "NomeFaixa", blocks, false, false);
+        }
+
         static void BuildStartLine(TrackSpline track, Transform root)
         {
             var tex = new Texture2D(64, 16);
@@ -280,33 +348,13 @@ namespace KartFamilia
                 new Vector3(postLat * 2f, 1.5f, 0.35f), Color.white);
             banner.transform.rotation = Quaternion.LookRotation(tan, Vector3.up);
             banner.GetComponent<MeshRenderer>().sharedMaterial = bannerMat;
-            for (int face = -1; face <= 1; face += 2)
-            {
-                var bannerText = new GameObject("NomeFaixa");
-                bannerText.transform.SetParent(root, false);
-                bannerText.transform.position =
-                    p + Vector3.up * 7.6f + tan * (face * 0.24f);
-                bannerText.transform.rotation =
-                    Quaternion.LookRotation(tan * face, Vector3.up);
-                var tm = bannerText.AddComponent<TextMesh>();
-                tm.text = "KART DA FAMÍLIA";
-                tm.fontSize = 72;
-                tm.characterSize = 0.105f;
-                tm.fontStyle = FontStyle.Bold;
-                tm.anchor = TextAnchor.MiddleCenter;
-                tm.alignment = TextAlignment.Center;
-                tm.color = new Color(0.10f, 0.20f, 0.34f);
-                // Sem a fonte embutida atribuida, o texto da faixa
-                // saia com as letras empilhadas no aparelho (build #3).
-                Visuals.ApplyBuiltinFont(tm);
-                var tmRenderer = bannerText.GetComponent<MeshRenderer>();
-                if (tmRenderer != null)
-                {
-                    tmRenderer.shadowCastingMode =
-                        UnityEngine.Rendering.ShadowCastingMode.Off;
-                    tmRenderer.receiveShadows = false;
-                }
-            }
+            // Nome da faixa em letras de bloquinhos 3x5 (builds #3/#4:
+            // o TextMesh saia com os glifos empilhados no aparelho,
+            // mesmo com a fonte embutida atribuida — fonte/atlas de
+            // TextMesh criado por script nao e confiavel no player).
+            // Bloquinho nao depende de fonte nenhuma, combina com o
+            // visual de brinquedo e entra no CombineStatic.
+            BuildBannerLetters(root, p, tan, right);
             // Moldura dourada da faixa + bandeiras quadriculadas nos postes,
             // tremulando para a frente da corrida
             for (int s = -1; s <= 1; s += 2)
