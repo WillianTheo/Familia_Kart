@@ -88,32 +88,65 @@ namespace KartFamilia
             return p + RightAt(lo) * lateral;
         }
 
-        public Vector3 TangentAtDistance(float distance)
+        // Indice da amostra cuja distancia acumulada e a maior <= distance
+        // (busca binaria sobre Cumulative; as amostras nao sao uniformes em
+        // comprimento de arco, entao fracao de Count nao serve).
+        int IndexAtDistance(float distance)
         {
             float d = Mathf.Repeat(distance, Length);
-            int idx = Mathf.Clamp(Mathf.FloorToInt(d / Length * Count), 0, Count - 1);
-            return Tangents[idx];
+            int lo = 0, hi = Count - 1;
+            while (lo < hi)
+            {
+                int mid = (lo + hi + 1) / 2;
+                if (Cumulative[mid] <= d) lo = mid; else hi = mid - 1;
+            }
+            return lo;
+        }
+
+        public Vector3 TangentAtDistance(float distance)
+        {
+            return Tangents[IndexAtDistance(distance)];
+        }
+
+        /// <summary>Indice inicial de busca para uma distancia ao longo da pista.</summary>
+        public int HintAtDistance(float distance)
+        {
+            return IndexAtDistance(distance);
         }
 
         /// <summary>
-        /// Amostra mais proxima perto de um indice conhecido (janela de busca),
-        /// com reancoragem global se a janela perder o kart.
+        /// Amostra mais proxima dentro de uma janela de +-maxStep amostras ao
+        /// redor de um indice conhecido. A janela estreita e proposital: a
+        /// ancora de progresso acompanha o kart de forma continua e nao pode
+        /// teleportar para outro trecho da pista quando o kart corta pelo
+        /// meio do circuito (atalho pelo gramado ganhando meia volta).
+        /// maxStep &lt;= 0 faz busca global (so para posicionamento inicial).
         /// Retorna indice; lateral sai com sinal (positivo = direita).
         /// </summary>
-        public int Nearest(Vector3 pos, int hint, out float lateral, out float distanceAlong)
+        public int Nearest(Vector3 pos, int hint, int maxStep, out float lateral, out float distanceAlong)
         {
-            int best = hint;
+            int best = ((hint % Count) + Count) % Count;
             float bestSq = float.MaxValue;
-            for (int k = -40; k <= 80; k++)
-            {
-                int i = ((hint + k) % Count + Count) % Count;
-                float sq = (Points[i] - pos).sqrMagnitude;
-                if (sq < bestSq) { bestSq = sq; best = i; }
-            }
-            if (bestSq > 30f * 30f)
+            if (maxStep <= 0)
             {
                 for (int i = 0; i < Count; i += 4)
                 {
+                    float sq = (Points[i] - pos).sqrMagnitude;
+                    if (sq < bestSq) { bestSq = sq; best = i; }
+                }
+                int coarse = best;
+                for (int k = -4; k <= 4; k++)
+                {
+                    int i = ((coarse + k) % Count + Count) % Count;
+                    float sq = (Points[i] - pos).sqrMagnitude;
+                    if (sq < bestSq) { bestSq = sq; best = i; }
+                }
+            }
+            else
+            {
+                for (int k = -maxStep; k <= maxStep; k++)
+                {
+                    int i = ((hint + k) % Count + Count) % Count;
                     float sq = (Points[i] - pos).sqrMagnitude;
                     if (sq < bestSq) { bestSq = sq; best = i; }
                 }

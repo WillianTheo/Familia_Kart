@@ -4,13 +4,114 @@ namespace KartFamilia
 {
     /// <summary>
     /// Entrada do jogador: teclado (setas/WASD), gamepad legado
-    /// (inclui DualSense no PC/Android) e botoes de toque preenchidos pelo HUD.
+    /// (inclui DualSense no PC/Android) e botoes de toque na tela.
+    ///
+    /// O toque e lido de Input.touches com teste de retangulo, NAO de
+    /// GUI.RepeatButton: o IMGUI tem um unico controle "quente" e nao
+    /// sustenta dois botoes ao mesmo tempo - segurar ACELERA e virar junto
+    /// (o basico de um kart) nao funcionava. Os retangulos abaixo sao a
+    /// fonte unica: o HUD desenha neles e PollTouch testa os dedos neles.
+    /// Coordenadas logicas do HUD (origem no canto superior esquerdo).
     /// </summary>
     public static class PlayerInputReader
     {
-        // Preenchidos pelo HUD de toque a cada frame.
         public static bool TouchLeft, TouchRight, TouchGas, TouchBrake, TouchItem;
+        public static bool TouchPausePressed; // borda, vale por um frame
         static bool _itemWasDown;
+
+        public static float HudScale()
+        {
+            return Mathf.Max(0.55f, Screen.height / 720f);
+        }
+
+        public static float HudWidth() { return Screen.width / HudScale(); }
+        public static float HudHeight() { return Screen.height / HudScale(); }
+
+        // Botoes grandes nos cantos inferiores (paisagem): direcao a esquerda,
+        // acelerar/freio/item a direita, pausa no topo central.
+        public static Rect TouchRectLeft(float w, float h)
+        {
+            float bs = 118f;
+            return new Rect(26f, h - bs - 26f, bs, bs);
+        }
+
+        public static Rect TouchRectRight(float w, float h)
+        {
+            float bs = 118f;
+            return new Rect(26f + bs + 18f, h - bs - 26f, bs, bs);
+        }
+
+        public static Rect TouchRectBrake(float w, float h)
+        {
+            float bs = 118f;
+            return new Rect(w - 26f - bs * 2f - 18f, h - bs - 26f, bs, bs);
+        }
+
+        public static Rect TouchRectGas(float w, float h)
+        {
+            float bs = 118f;
+            return new Rect(w - 26f - bs, h - bs - 26f, bs, bs);
+        }
+
+        public static Rect TouchRectItem(float w, float h)
+        {
+            float bs = 118f;
+            return new Rect(w - 26f - bs, h - bs - 26f - bs - 16f, bs, bs * 0.8f);
+        }
+
+        public static Rect TouchRectPause(float w, float h)
+        {
+            return new Rect(w / 2f - 34f, 12f, 68f, 56f);
+        }
+
+        public static void ClearTouch()
+        {
+            TouchLeft = TouchRight = TouchGas = TouchBrake = TouchItem = false;
+            TouchPausePressed = false;
+        }
+
+        static Vector2 ToHud(Vector2 screenPos)
+        {
+            float scale = HudScale();
+            // Toque/mouse tem origem embaixo; HUD, em cima.
+            return new Vector2(screenPos.x / scale, (Screen.height - screenPos.y) / scale);
+        }
+
+        /// <summary>Atualiza os botoes de toque a partir dos dedos na tela.</summary>
+        public static void PollTouch()
+        {
+            float w = HudWidth(), h = HudHeight();
+            Rect left = TouchRectLeft(w, h), right = TouchRectRight(w, h);
+            Rect brake = TouchRectBrake(w, h), gas = TouchRectGas(w, h);
+            Rect item = TouchRectItem(w, h), pause = TouchRectPause(w, h);
+            TouchLeft = TouchRight = TouchGas = TouchBrake = TouchItem = false;
+            TouchPausePressed = false;
+
+            for (int i = 0; i < Input.touchCount; i++)
+            {
+                Touch t = Input.GetTouch(i);
+                if (t.phase == TouchPhase.Ended || t.phase == TouchPhase.Canceled) continue;
+                Vector2 p = ToHud(t.position);
+                if (left.Contains(p)) TouchLeft = true;
+                if (right.Contains(p)) TouchRight = true;
+                if (brake.Contains(p)) TouchBrake = true;
+                if (gas.Contains(p)) TouchGas = true;
+                if (item.Contains(p)) TouchItem = true;
+                if (t.phase == TouchPhase.Began && pause.Contains(p)) TouchPausePressed = true;
+            }
+
+            // Mouse como reserva (editor/PC sem toque): segurar no retangulo.
+            if (!Input.touchSupported && Input.GetMouseButton(0))
+            {
+                Vector2 p = ToHud(Input.mousePosition);
+                if (left.Contains(p)) TouchLeft = true;
+                if (right.Contains(p)) TouchRight = true;
+                if (brake.Contains(p)) TouchBrake = true;
+                if (gas.Contains(p)) TouchGas = true;
+                if (item.Contains(p)) TouchItem = true;
+                if (Input.GetMouseButtonDown(0) && pause.Contains(p)) TouchPausePressed = true;
+            }
+        }
 
         public static void Read(KartController player, ItemManager items)
         {
@@ -32,8 +133,9 @@ namespace KartFamilia
             if (Input.GetKey(KeyCode.JoystickButton0)) throttle = 1f;
             if (Input.GetKey(KeyCode.JoystickButton1) || Input.GetKey(KeyCode.JoystickButton2)) throttle = -1f;
 
-            if (TouchLeft) steer = -1f;
-            if (TouchRight) steer = 1f;
+            // Toque: esquerda+direita juntas se anulam; freio vence o acelerador.
+            if (TouchLeft || TouchRight)
+                steer = (TouchRight ? 1f : 0f) - (TouchLeft ? 1f : 0f);
             if (TouchGas) throttle = 1f;
             if (TouchBrake) throttle = -1f;
 

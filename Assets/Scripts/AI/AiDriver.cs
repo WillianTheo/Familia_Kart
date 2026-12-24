@@ -31,7 +31,10 @@ namespace KartFamilia
             else if (gap < -25f) rubber = Mathf.Lerp(1f, diff.RubberAhead, Mathf.Clamp01((-gap - 25f) / 140f));
             _kart.PaceFactor = diff.AiPace * rubber;
 
-            float lookAhead = 14f + Mathf.Abs(_kart.Speed) * 0.85f;
+            // Alvo nao pode ficar longe demais: com 14+0.85v a IA cortava as
+            // curvas pelo gramado (simulacao: ate 13s fora da pista por
+            // corrida); 12+0.65v mantem a linha no asfalto.
+            float lookAhead = 12f + Mathf.Abs(_kart.Speed) * 0.65f;
             float lateral = _lateralBase + Mathf.Sin(Time.time * 0.35f + _phase) * 1.6f * diff.AiSkill;
             Vector3 target = _track.PointAtDistance(_kart.TotalProgress + lookAhead, lateral);
             Vector3 toTarget = target - _kart.transform.position;
@@ -49,9 +52,16 @@ namespace KartFamilia
             _itemTimer -= dt;
             if (_kart.HeldItem != ItemKind.None && _kart.ItemRoulette <= 0f && _itemTimer <= 0f)
             {
-                if (_rng.NextDouble() < diff.ItemAggression)
-                    items.UseItem(_kart);
-                _itemTimer = 2.5f + (float)_rng.NextDouble() * 4f;
+                if (_kart.IsSpinning || _kart.IsSleeping)
+                {
+                    _itemTimer = 0.5f; // espera se recuperar, sem gastar o item
+                }
+                else
+                {
+                    if (_rng.NextDouble() < diff.ItemAggression)
+                        items.UseItem(_kart);
+                    _itemTimer = 2.5f + (float)_rng.NextDouble() * 4f;
+                }
             }
         }
     }

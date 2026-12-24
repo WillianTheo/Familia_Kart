@@ -11,6 +11,8 @@ namespace KartFamilia
         public RacerDef Def;
         public KartVisual Visual;
         public bool IsPlayer;
+        public int GridSlot; // desempate deterministico de posicao
+        public bool WrongWay; // sentido errado sustentado (HUD)
         public int Position = 1;
         public int Lap = 1;
         public float TotalProgress;
@@ -37,6 +39,9 @@ namespace KartFamilia
         public float PaceFactor = 1f; // IA/dificuldade/elastico
 
         float _boostTime, _spinTime, _shrinkTime, _sleepTime, _invincibleTime;
+        float _spinGraceTime; // imunidade curta apos rodar (sem trava em poca/contato)
+        float _offTrackTime;  // tempo longe da pista antes de recolocar o kart
+        float _wrongWayTime;
         float _driftCharge;
         bool _drifting;
         int _nearestHint;
@@ -49,6 +54,8 @@ namespace KartFamilia
         public bool IsSleeping { get { return _sleepTime > 0f; } }
         public bool IsShrunk { get { return _shrinkTime > 0f; } }
         public bool IsBoosting { get { return _boostTime > 0f; } }
+        public bool IsDrifting { get { return _drifting; } }
+        public bool IsOffroad { get; private set; }
 
         public void Init(RacerDef def, TrackSpline track, bool isPlayer)
         {
@@ -65,17 +72,22 @@ namespace KartFamilia
             transform.position = p;
             Heading = Mathf.Atan2(tan.x, tan.z) * Mathf.Rad2Deg;
             Velocity = Vector3.zero;
+            SteerInput = 0f;
+            ThrottleInput = 0f;
             _progressBase = distanceAlong;
             _lastDistanceAlong = Mathf.Repeat(distanceAlong, _track.Length);
             float lat, da;
-            _nearestHint = _track.Nearest(p, 0, out lat, out da);
+            _nearestHint = _track.Nearest(p, _track.HintAtDistance(distanceAlong), 16, out lat, out da);
             TotalProgress = distanceAlong;
             Lap = 1;
             RaceTime = 0f;
             Finished = false;
+            FinishTime = 0f;
+            WrongWay = false;
             HeldItem = ItemKind.None;
             ItemRoulette = 0f;
             _boostTime = _spinTime = _shrinkTime = _sleepTime = _invincibleTime = 0f;
+            _spinGraceTime = _offTrackTime = _wrongWayTime = 0f;
             _driftCharge = 0f;
             _drifting = false;
             transform.localScale = Vector3.one;
@@ -85,7 +97,7 @@ namespace KartFamilia
         public void ApplyBoost(float seconds) { _boostTime = Mathf.Max(_boostTime, seconds); }
         public void ApplySpin(float seconds)
         {
-            if (IsInvincible) return;
+            if (IsInvincible || _spinGraceTime > 0f) return;
             _spinTime = Mathf.Max(_spinTime, seconds);
         }
         public void ApplyShrink(float seconds)
@@ -101,30 +113,86 @@ namespace KartFamilia
         public void ApplyInvincible(float seconds)
         {
             _invincibleTime = Mathf.Max(_invincibleTime, seconds);
-            if (Visual != null) Visual.InvincibleRing.SetActive(true);
+            // Mao do amor tambem cura efeitos negativos em andamento.
+            _shrinkTime = 0f;
+            _spinTime = 0f;
+            _sleepTime = 0f;
+            if (Visual != null && Visual.InvincibleRing != null) Visual.InvincibleRing.SetActive(true);
+        }
+
+        // Recoloca o kart na pista no ponto do seu progresso atual (sem ganho
+        // nem perda de progresso), parado e apontando para a frente.
+        void RespawnToTrack()
+        {
+            transform.position = _track.PointAtDistance(TotalProgress, 0f);
+            Vector3 tan = _track.TangentAtDistance(TotalProgress);
+            Heading = Mathf.Atan2(tan.x, tan.z) * Mathf.Rad2Deg;
+            Velocity = Vector3.zero;
+            _drifting = false;
+            _driftCharge = 0f;
+            _offTrackTime = 0f;
+            _wrongWayTime = 0f;
+            WrongWay = false;
+            float lat, da;
+            _nearestHint = _track.Nearest(transform.position,
+                _track.HintAtDistance(TotalProgress), 16, out lat, out da);
+            _lastDistanceAlong = da;
+            _progressBase = TotalProgress;
         }
 
         public void Tick(float dt, bool racing)
         {
+            if (_track == null || Def == null) return;
             if (racing && !Finished) RaceTime += dt;
             _boostTime -= dt;
-            _spinTime -= dt;
+            if (_spinTime > 0f)
+            {
+                _spinTime -= dt;
+                // Ao sair do giro, uma janela curta de imunidade: sem ela, um
+                // kart parado sobre a poca de planta (ou encostado num kart
+                // invencivel) rodava de novo no frame seguinte, para sempre.
+                if (_spinTime <= 0f) _spinGraceTime = 0.6f;
+            }
+            if (_spinGraceTime > 0f) _spinGraceTime -= dt;
             _shrinkTime -= dt;
             _sleepTime -= dt;
             if (_invincibleTime > 0f)
             {
                 _invincibleTime -= dt;
-                if (_invincibleTime <= 0f && Visual != null) Visual.InvincibleRing.SetActive(false);
-                if (Visual != null) Visual.InvincibleRing.transform.Rotate(0f, 240f * dt, 0f);
+                if (Visual != null && Visual.InvincibleRing != null)
+                {
+                    if (_invincibleTime <= 0f) Visual.InvincibleRing.SetActive(false);
+                    else Visual.InvincibleRing.transform.Rotate(0f, 240f * dt, 0f);
+                }
             }
             if (ItemRoulette > 0f) ItemRoulette -= dt;
 
             float targetScale = IsShrunk ? 0.62f : 1f;
             transform.localScale = Vector3.Lerp(transform.localScale, Vector3.one * targetScale, dt * 6f);
 
+            // Ancora de progresso com janela proporcional ao deslocamento do
+            // frame: acompanha o kart sem teleportar para outro trecho.
+            float velMag = Velocity.magnitude;
+            int anchorStep = Mathf.Max(2, Mathf.CeilToInt((0.35f + velMag * dt * 2.6f) / 0.7f));
             float lat, distAlong;
-            _nearestHint = _track.Nearest(transform.position, _nearestHint, out lat, out distAlong);
+            _nearestHint = _track.Nearest(transform.position, _nearestHint, anchorStep, out lat, out distAlong);
+
+            // Muito longe da pista por um tempo (perdido no gramado ou cortando
+            // pelo meio do circuito): recoloca no ponto do progresso atual.
+            if (racing && !Finished && Mathf.Abs(lat) > 42f)
+            {
+                _offTrackTime += dt;
+                if (_offTrackTime > 1.5f)
+                {
+                    RespawnToTrack();
+                    lat = 0f;
+                    distAlong = _lastDistanceAlong;
+                }
+            }
+            else _offTrackTime = 0f;
+
             bool offroad = Mathf.Abs(lat) > TrackSpline.HalfWidth;
+            IsOffroad = offroad;
 
             float maxSpeed = Def.TopSpeed * PaceFactor;
             if (IsBoosting) maxSpeed *= 1.38f;
@@ -137,6 +205,13 @@ namespace KartFamilia
             if (IsSpinning || IsSleeping) { steer = 0f; throttle = 0f; }
 
             float speed = Speed;
+            // Girar/dormir/perder o controle cancela a derrapagem sem mini-turbo
+            // (antes o turbo disparava durante o giro e era desperdicado).
+            if ((IsSpinning || IsSleeping || !canDrive) && _drifting)
+            {
+                _drifting = false;
+                _driftCharge = 0f;
+            }
             // Derrapagem: segurar a direcao forte em velocidade carrega mini-turbo.
             bool wantDrift = Mathf.Abs(steer) > 0.72f && speed > 15f && throttle > 0f;
             if (wantDrift)
@@ -147,8 +222,8 @@ namespace KartFamilia
             else if (_drifting)
             {
                 _drifting = false;
-                if (_driftCharge > 0.85f) ApplyBoost(1.1f);
-                else if (_driftCharge > 0.45f) ApplyBoost(0.6f);
+                if (_driftCharge > 0.85f) { ApplyBoost(1.1f); if (IsPlayer) GameAudio.PlayMiniTurbo(); }
+                else if (_driftCharge > 0.45f) { ApplyBoost(0.6f); if (IsPlayer) GameAudio.PlayMiniTurbo(); }
                 _driftCharge = 0f;
             }
 
@@ -167,8 +242,11 @@ namespace KartFamilia
             }
             else if (throttle < 0f)
             {
-                if (speed > 1f) desired = forward * Mathf.Max(0f, speed - 26f * dt);
-                else desired = forward * Mathf.Max(-9f, speed - 10f * dt);
+                // Magnitude importa: o freio leve da IA (-0.4) nao pode frear
+                // igual ao freio total do jogador (-1).
+                float brake = -throttle;
+                if (speed > 1f) desired = forward * Mathf.Max(0f, speed - 26f * brake * dt);
+                else desired = forward * Mathf.Max(-9f, speed - 10f * brake * dt);
             }
             else
             {
@@ -184,14 +262,34 @@ namespace KartFamilia
             transform.position = new Vector3(transform.position.x, 0f, transform.position.z);
             transform.rotation = Quaternion.Euler(0f, Heading, _drifting ? -steer * 7f : 0f);
 
-            // Progresso desenrolado (voltas).
+            // Progresso desenrolado (voltas). O delta de um frame e limitado ao
+            // deslocamento fisicamente possivel e congela longe da pista, para
+            // cortar pelo gramado nao virar ganho de progresso.
             float delta = distAlong - _lastDistanceAlong;
             if (delta < -_track.Length * 0.5f) delta += _track.Length;
             if (delta > _track.Length * 0.5f) delta -= _track.Length;
-            _progressBase += delta;
+            float maxDelta = 0.35f + velMag * dt * 2.6f;
+            delta = Mathf.Clamp(delta, -maxDelta, maxDelta);
+            if (Mathf.Abs(lat) <= 25f) _progressBase += delta;
             _lastDistanceAlong = distAlong;
             TotalProgress = _progressBase;
             Lap = Mathf.Max(1, Mathf.FloorToInt(TotalProgress / _track.Length) + 1);
+
+            // Sentido errado: frente oposta a tangente local, em velocidade e
+            // sustentado. Girando/dormindo/re nao conta (sem falso positivo
+            // em curva fechada: la a frente acompanha a tangente).
+            Vector3 tangent = _track.Tangents[_nearestHint];
+            bool facingWrong = Vector3.Dot(Forward, tangent) < -0.5f;
+            if (racing && !Finished && facingWrong && speed > 3f && !IsSpinning && !IsSleeping)
+            {
+                _wrongWayTime += dt;
+                WrongWay = _wrongWayTime > 0.8f;
+            }
+            else
+            {
+                _wrongWayTime = 0f;
+                WrongWay = false;
+            }
 
             if (Visual != null) Visual.Animate(speed, steer, dt);
         }
@@ -211,12 +309,15 @@ namespace KartFamilia
             float closing = Vector3.Dot(rel, diff / dist);
             if (closing < 0f)
             {
+                GameAudio.PlayCollision(Mathf.Clamp01(-closing / 18f), IsPlayer || other.IsPlayer);
                 Vector3 impulse = diff / dist * (-closing) * 0.55f;
                 Velocity += impulse * myShare * 2f;
                 other.Velocity -= impulse * (1f - myShare) * 2f;
             }
-            if (IsInvincible && !other.IsInvincible) other.ApplySpin(1.1f);
-            if (other.IsInvincible && !IsInvincible) ApplySpin(1.1f);
+            if (IsInvincible && !other.IsInvincible && !other.IsSpinning)
+            { other.ApplySpin(1.1f); GameAudio.PlaySpinOut(other.IsPlayer); }
+            if (other.IsInvincible && !IsInvincible && !IsSpinning)
+            { ApplySpin(1.1f); GameAudio.PlaySpinOut(IsPlayer); }
         }
     }
 }

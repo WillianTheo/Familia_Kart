@@ -41,3 +41,4 @@ PlayerSettings:
   webGLCompressionFormat: 1
   webGLLinkerTarget: 1
   scriptingDefineSymbols: {}
+  activeInputHandler: 2

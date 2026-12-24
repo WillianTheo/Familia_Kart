@@ -41,7 +41,9 @@ namespace KartFamilia
         readonly List<Projectile> _projectiles = new List<Projectile>();
         List<KartController> _karts;
         Transform _root;
-        readonly System.Random _rng = new System.Random(1234);
+        // Sem semente fixa: com semente, a sequencia da roleta era a mesma
+        // em toda abertura do jogo.
+        readonly System.Random _rng = new System.Random();
 
         public void Init(TrackSpline track, List<KartController> karts, Transform root)
         {
@@ -112,19 +114,25 @@ namespace KartFamilia
                 b.Go.transform.Rotate(0f, 90f * dt, 0f);
                 b.Go.transform.position += Vector3.up * Mathf.Sin(Time.time * 2.4f + b.Go.transform.position.x) * 0.25f * dt;
                 if (!racing) continue;
+                // Quem estiver mais perto leva a caixinha (antes o primeiro da
+                // lista - sempre o jogador - ganhava todo empate no mesmo frame).
+                KartController best = null;
+                float bestDist = 1.7f;
                 foreach (var kart in _karts)
                 {
                     if (kart.Finished || kart.HeldItem != ItemKind.None || kart.ItemRoulette > 0f) continue;
                     Vector3 d = kart.transform.position - b.Go.transform.position;
                     d.y = 0f;
-                    if (d.magnitude < 1.7f)
-                    {
-                        kart.HeldItem = RollItem(kart.Position);
-                        kart.ItemRoulette = 0.9f;
-                        b.Respawn = 6f;
-                        b.Go.SetActive(false);
-                        break;
-                    }
+                    if (d.magnitude < bestDist) { bestDist = d.magnitude; best = kart; }
+                }
+                if (best != null)
+                {
+                    best.HeldItem = RollItem(best.Position);
+                    best.ItemRoulette = 0.9f;
+                    GameAudio.PlayItemBoxPickup(best.IsPlayer);
+                    if (best.IsPlayer) GameAudio.PlayRoulette(0.9f);
+                    b.Respawn = 6f;
+                    b.Go.SetActive(false);
                 }
             }
 
@@ -133,12 +141,13 @@ namespace KartFamilia
                 var p = _puddles[i];
                 p.Life -= dt;
                 if (p.Life <= 0f) { Destroy(p.Go); _puddles.RemoveAt(i); continue; }
+                if (!racing) continue; // fora da corrida so expira, nao gira ninguem
                 foreach (var kart in _karts)
                 {
                     if (kart == p.Owner || kart.IsInvincible || kart.IsSpinning) continue;
                     Vector3 d = kart.transform.position - p.Go.transform.position;
                     d.y = 0f;
-                    if (d.magnitude < 1.6f) kart.ApplySpin(1.2f);
+                    if (d.magnitude < 1.6f) { kart.ApplySpin(1.2f); GameAudio.PlayPlantaSlip(kart.IsPlayer); }
                 }
             }
 
@@ -154,7 +163,7 @@ namespace KartFamilia
                     pr.Velocity = Vector3.Lerp(pr.Velocity, desired, dt * 3.2f);
                     if (to.magnitude < 1.8f)
                     {
-                        pr.Target.ApplySpin(1.3f);
+                        if (racing) { pr.Target.ApplySpin(1.3f); GameAudio.PlaySacheHit(pr.Target.IsPlayer); }
                         dead = true;
                     }
                 }
@@ -179,9 +188,15 @@ namespace KartFamilia
 
         public void UseItem(KartController kart)
         {
-            if (kart.HeldItem == ItemKind.None || kart.ItemRoulette > 0f) return;
+            // Girando/dormindo nao usa (guardava o item em vez de desperdicar
+            // turbo/cochilo); kart que ja terminou tambem nao interfere.
+            if (kart.HeldItem == ItemKind.None || kart.ItemRoulette > 0f
+                || kart.Finished || kart.IsSpinning || kart.IsSleeping) return;
             ItemKind kind = kart.HeldItem;
             kart.HeldItem = ItemKind.None;
+            // Cochilo/sache liderando sao guardados (sem alvo): sem som de uso.
+            if ((kind != ItemKind.Cochilo && kind != ItemKind.Sache) || RivalAhead(kart) != null)
+                GameAudio.PlayItemUse(kind, kart.IsPlayer);
             switch (kind)
             {
                 case ItemKind.AguinhaAzul:
@@ -198,6 +213,9 @@ namespace KartFamilia
                 case ItemKind.Sache:
                 {
                     var target = RivalAhead(kart);
+                    // Liderando, o sache nao tem alvo e voaria reto sem acertar
+                    // ninguem: guarda, igual ao cochilo.
+                    if (target == null) { kart.HeldItem = ItemKind.Sache; break; }
                     var go = new GameObject("SacheVoador");
                     go.transform.SetParent(_root, false);
                     go.transform.position = kart.transform.position + kart.Forward * 2f + Vector3.up * 0.9f;
@@ -218,12 +236,13 @@ namespace KartFamilia
                     break;
                 case ItemKind.Miado:
                     foreach (var other in _karts)
-                        if (other != kart) other.ApplyShrink(6f);
+                        if (other != kart && !other.Finished)
+                        { other.ApplyShrink(6f); if (other.IsPlayer) GameAudio.PlayShrink(true); }
                     break;
                 case ItemKind.Cochilo:
                 {
                     var target = RivalAhead(kart);
-                    if (target != null) target.ApplySleep(2.2f);
+                    if (target != null) { target.ApplySleep(2.2f); GameAudio.PlayCochiloHit(target.IsPlayer); }
                     else kart.HeldItem = ItemKind.Cochilo; // liderando: guarda
                     break;
                 }

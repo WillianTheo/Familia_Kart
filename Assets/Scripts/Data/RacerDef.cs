@@ -52,7 +52,7 @@ namespace KartFamilia
                 KartColor=C(0.55f,0.80f,0.95f), SkinColor=C(0.62f,0.64f,0.67f), HairColor=C(0.62f,0.64f,0.67f), ShirtColor=C(0.55f,0.80f,0.95f), PatchColor=C(0.96f,0.96f,0.96f), EyeColor=C(0.98f,0.80f,0.15f) },
             new RacerDef { Name="Gaia", Vel=6,Ace=9,Dir=8,Peso=5, Kind=PilotKind.Cat,
                 KartColor=C(0.98f,0.80f,0.15f), SkinColor=C(0.05f,0.05f,0.06f), HairColor=C(0.05f,0.05f,0.06f), ShirtColor=C(0.98f,0.80f,0.15f), PatchColor=C(0.05f,0.05f,0.06f), EyeColor=C(0.98f,0.80f,0.15f) },
-            new RacerDef { Name="Jose", Vel=7,Ace=6,Dir=7,Peso=8, Kind=PilotKind.Human, Glasses=true, GreyStreaks=true,
+            new RacerDef { Name="José", Vel=7,Ace=6,Dir=7,Peso=8, Kind=PilotKind.Human, Glasses=true, GreyStreaks=true,
                 KartColor=C(0.55f,0.35f,0.20f), SkinColor=C(0.90f,0.70f,0.52f), HairColor=C(0.08f,0.08f,0.08f), ShirtColor=C(0.55f,0.35f,0.20f), EyeColor=C(0.1f,0.1f,0.1f) },
             new RacerDef { Name="Vaine", Vel=6,Ace=7,Dir=9,Peso=6, Kind=PilotKind.Human, Glasses=true, LongHair=true, PurpleStreaks=true,
                 KartColor=C(0.85f,0.40f,0.75f), SkinColor=C(0.94f,0.74f,0.58f), HairColor=C(0.78f,0.78f,0.80f), ShirtColor=C(0.85f,0.40f,0.75f), EyeColor=C(0.1f,0.1f,0.1f) },

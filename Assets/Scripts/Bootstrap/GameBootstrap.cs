@@ -44,6 +44,9 @@ namespace KartFamilia
 
             var audio = new GameObject("AudioListener");
             audio.AddComponent<AudioListener>();
+            // Som e musica 100% sintetizados em codigo (sem arquivos).
+            GameAudio.Initialize();
+            GameAudio.StartMenuMusic();
 
             var kartRoot = new GameObject("Karts");
             var raceGo = new GameObject("Corrida");
