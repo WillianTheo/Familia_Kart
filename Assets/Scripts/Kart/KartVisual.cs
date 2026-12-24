@@ -98,7 +98,7 @@ namespace KartFamilia
             var blob = Visuals.Cylinder("SombraBolha", transform, new Vector3(0f, 0.035f, -0.05f),
                 new Vector3(2.25f, 0.02f, 2.95f), Color.black);
             blob.GetComponent<MeshRenderer>().sharedMaterial =
-                Visuals.Transparent(new Color(0.08f, 0.10f, 0.16f, 0.30f));
+                Visuals.Transparent(new Color(0.08f, 0.10f, 0.16f, 0.34f));
             Visuals.NoShadow(blob, true);
 
             // Carroceria arredondada: base, bico fofo e laterais em capsula
@@ -125,7 +125,7 @@ namespace KartFamilia
             var tailLight = Visuals.Box("Lanterna", transform, new Vector3(0f, 0.60f, -1.20f),
                 new Vector3(1.08f, 0.19f, 0.09f), new Color(0.95f, 0.20f, 0.22f));
             tailLight.GetComponent<MeshRenderer>().sharedMaterial =
-                Visuals.Emissive(new Color(0.95f, 0.18f, 0.20f), 0.85f);
+                Visuals.Emissive(new Color(0.95f, 0.18f, 0.20f), 1.35f);
             Visuals.NoShadow(tailLight, true);
             // Faixa creme no bico e numero redondinho na frente
             Visuals.Box("FaixaBico", transform, new Vector3(0f, 0.66f, 1.28f),
@@ -157,7 +157,7 @@ namespace KartFamilia
                 var headlight = Visuals.Sphere("Farol", transform, new Vector3(s * 0.42f, 0.48f, 1.56f),
                     new Vector3(0.32f, 0.32f, 0.18f), new Color(1f, 0.95f, 0.65f));
                 headlight.GetComponent<MeshRenderer>().sharedMaterial =
-                    Visuals.Emissive(new Color(1f, 0.92f, 0.60f), 0.9f);
+                    Visuals.Emissive(new Color(1f, 0.92f, 0.60f), 1.25f);
                 Visuals.WithMaterial(Visuals.Cylinder("Escapamento", transform,
                     new Vector3(s * 0.36f, 0.36f, -1.34f),
                     new Vector3(0.20f, 0.34f, 0.20f), new Color(0.78f, 0.80f, 0.84f),

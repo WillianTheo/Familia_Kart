@@ -60,7 +60,7 @@ namespace KartFamilia
                 // Ceu pastel de diorama, um tom mais fundo que a neblina para
                 // as nuvens brancas e montanhas se destacarem, mas perto o
                 // bastante para o horizonte nao mostrar costura
-                cam.backgroundColor = new Color(0.56f, 0.78f, 0.96f);
+                cam.backgroundColor = new Color(0.84f, 0.91f, 0.98f);
                 // FOV mais fechado: sensacao de maquete fotografada de perto
                 cam.fieldOfView = 55f;
                 cam.allowHDR = false; // built-in: HDR so custaria banda no celular
@@ -252,10 +252,10 @@ namespace KartFamilia
                     float dx = x / (float)(size - 1) * 2f - 1f;
                     float dy = y / (float)(size - 1) * 2f - 1f;
                     float dist = Mathf.Sqrt(dx * dx + dy * dy);
-                    float alpha = Mathf.Clamp01((dist - 0.78f) / 0.58f);
+                    float alpha = Mathf.Clamp01((dist - 0.84f) / 0.52f);
                     // Vinheta mais leve e quente: emoldura sem apagar o pastel
-                    alpha = alpha * alpha * 0.24f;
-                    _tex.SetPixel(x, y, new Color(0.14f, 0.11f, 0.26f, alpha));
+                    alpha = alpha * alpha * 0.20f;
+                    _tex.SetPixel(x, y, new Color(0.16f, 0.10f, 0.20f, alpha));
                 }
             _tex.Apply();
             _tex.wrapMode = TextureWrapMode.Clamp;

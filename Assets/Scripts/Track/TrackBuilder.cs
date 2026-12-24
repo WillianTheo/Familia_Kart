@@ -30,12 +30,13 @@ namespace KartFamilia
             BuildGround(root);
             // Saia de terra clara sob as bordas, como base de maquete
             BuildRibbon(track, root, 0f, TrackSpline.HalfWidth + 2.0f, 0.005f,
-                new Color(0.90f, 0.80f, 0.58f), -1, 6);
+                new Color(0.90f, 0.80f, 0.58f), -1, 6, SpeckleTexture(31, 0.90f, 1.06f));
             // Bordas vermelho/branco
             BuildRibbon(track, root, 0f, TrackSpline.HalfWidth + 1.1f, 0.015f, CurbRed, 0, 4);
             BuildRibbon(track, root, 0f, TrackSpline.HalfWidth + 1.1f, 0.015f, CurbWhite, 1, 4);
-            // Asfalto azul-acinzentado macio
-            BuildRibbon(track, root, 0f, TrackSpline.HalfWidth, 0.03f, Asphalt, -1, 6);
+            // Asfalto azul-acinzentado macio, com grao fino de verdade
+            BuildRibbon(track, root, 0f, TrackSpline.HalfWidth, 0.03f, Asphalt, -1, 6,
+                SpeckleTexture(17, 0.86f, 1.10f));
             // Linhas brancas das bordas do asfalto
             BuildRibbon(track, root, -(TrackSpline.HalfWidth - 0.45f), 0.22f, 0.045f, CurbWhite, -1, 6);
             BuildRibbon(track, root, TrackSpline.HalfWidth - 0.45f, 0.22f, 0.045f, CurbWhite, -1, 6);
@@ -53,22 +54,26 @@ namespace KartFamilia
         static void BuildGround(Transform root)
         {
             // Grama com xadrez de corte (dois verdes) e pontinhos de variacao
-            var tex = new Texture2D(128, 128);
+            var tex = new Texture2D(256, 256);
             var rng = new System.Random(7);
-            for (int y = 0; y < 128; y++)
-                for (int x = 0; x < 128; x++)
+            for (int y = 0; y < 256; y++)
+                for (int x = 0; x < 256; x++)
                 {
-                    bool check = ((x / 32) + (y / 32)) % 2 == 0;
+                    bool check = ((x / 64) + (y / 64)) % 2 == 0;
                     Color c = check ? GrassA : GrassB;
                     float n = (float)rng.NextDouble();
-                    if (n > 0.965f) c = new Color(0.48f, 0.82f, 0.36f);       // broto claro
-                    else if (n < 0.02f) c = new Color(0.24f, 0.56f, 0.24f);    // sombra de grama
+                    if (n > 0.975f) c = new Color(0.52f, 0.86f, 0.38f);       // broto claro
+                    else if (n < 0.03f) c = new Color(0.22f, 0.53f, 0.23f);   // sombra de grama
+                    else if (n > 0.9985f) c = new Color(0.99f, 0.92f, 0.55f); // florzinha
+                    // Fio de grama: risquinho vertical de 3px, tom vizinho
+                    if ((x * 31 + y * 17) % 89 == 0)
+                        c = Color.Lerp(c, new Color(0.18f, 0.50f, 0.22f), 0.55f);
                     tex.SetPixel(x, y, c);
                 }
             tex.Apply();
             tex.wrapMode = TextureWrapMode.Repeat;
             tex.filterMode = FilterMode.Bilinear;
-            tex.anisoLevel = 4;
+            tex.anisoLevel = 8;
             var mat = new Material(Visuals.StdShader);
             mat.mainTexture = tex;
             mat.mainTextureScale = new Vector2(46f, 46f);
@@ -88,8 +93,30 @@ namespace KartFamilia
         /// Fita ao longo da pista. centerOffset desloca o centro lateralmente;
         /// parity 0/1 alterna trechos (bordas), -1 desenha tudo.
         /// </summary>
+        // Textura de grao procedural (quase branca: a cor vem do material).
+        // Quebra a superficie chapada de plastico sem custo de renderer.
+        static Texture2D SpeckleTexture(int seed, float dark, float light)
+        {
+            var tex = new Texture2D(128, 128);
+            var rng = new System.Random(seed);
+            for (int y = 0; y < 128; y++)
+                for (int x = 0; x < 128; x++)
+                {
+                    float n = (float)rng.NextDouble();
+                    float v = n > 0.94f ? light : n < 0.10f ? dark
+                        : 0.97f + (float)rng.NextDouble() * 0.05f;
+                    tex.SetPixel(x, y, new Color(v, v, v));
+                }
+            tex.Apply();
+            tex.wrapMode = TextureWrapMode.Repeat;
+            tex.filterMode = FilterMode.Bilinear;
+            tex.anisoLevel = 8;
+            return tex;
+        }
+
         static void BuildRibbon(TrackSpline track, Transform root, float centerOffset,
-            float halfWidth, float y, Color color, int parity, int segmentSamples)
+            float halfWidth, float y, Color color, int parity, int segmentSamples,
+            Texture2D tex = null)
         {
             int n = track.Count;
             var verts = new List<Vector3>();
@@ -108,8 +135,12 @@ namespace KartFamilia
                 verts.Add(c0 + r0 * halfWidth + Vector3.up * y);
                 verts.Add(c1 - r1 * halfWidth + Vector3.up * y);
                 verts.Add(c1 + r1 * halfWidth + Vector3.up * y);
-                uvs.Add(new Vector2(0f, 0f)); uvs.Add(new Vector2(1f, 0f));
-                uvs.Add(new Vector2(0f, 1f)); uvs.Add(new Vector2(1f, 1f));
+                // V anda com a distancia na pista: o grao nao estica
+                float segLen = track.Length / Mathf.Max(1, n);
+                float v0 = i * segLen / 7f;
+                float v1 = (i + 1) * segLen / 7f;
+                uvs.Add(new Vector2(0f, v0)); uvs.Add(new Vector2(1f, v0));
+                uvs.Add(new Vector2(0f, v1)); uvs.Add(new Vector2(1f, v1));
                 tris.Add(a); tris.Add(a + 2); tris.Add(a + 1);
                 tris.Add(a + 1); tris.Add(a + 2); tris.Add(a + 3);
             }
@@ -123,7 +154,8 @@ namespace KartFamilia
             go.AddComponent<MeshFilter>().sharedMesh = mesh;
             var mat = new Material(Visuals.StdShader);
             mat.color = color;
-            mat.SetFloat("_Glossiness", 0.28f);
+            if (tex != null) mat.mainTexture = tex;
+            mat.SetFloat("_Glossiness", tex != null ? 0.18f : 0.28f);
             var renderer = go.AddComponent<MeshRenderer>();
             renderer.sharedMaterial = mat;
             renderer.receiveShadows = true;
@@ -393,6 +425,22 @@ namespace KartFamilia
                 portalFlags.Add(flag);
             }
             Visuals.CombineStatic(root, "BandeirinhasPortal", portalFlags, false, true);
+            // Cordao de luzinhas quentes sob a faixa: festa de quintal,
+            // fundido num renderer so
+            var bulbMat = Visuals.Emissive(new Color(1f, 0.80f, 0.42f), 1.25f);
+            var bulbs = new List<GameObject>();
+            for (int i = 0; i < 15; i++)
+            {
+                float t = i / 14f;
+                float lat = Mathf.Lerp(-postLat + 0.4f, postLat - 0.4f, t);
+                float sag = Mathf.Sin(t * Mathf.PI) * 0.55f;
+                var bulb = Visuals.Sphere("LuzinhaPortal", root,
+                    p + right * lat + tan * 0.45f + Vector3.up * (6.62f - sag),
+                    Vector3.one * 0.30f, Color.white);
+                bulb.GetComponent<MeshRenderer>().sharedMaterial = bulbMat;
+                bulbs.Add(bulb);
+            }
+            Visuals.CombineStatic(root, "LuzinhasPortal", bulbs, false, false);
         }
 
         /// <summary>
@@ -859,8 +907,13 @@ namespace KartFamilia
             Visuals.NoShadow(rim);
             var water = Visuals.Cylinder("AguaLago", pond.transform, Vector3.up * 0.14f,
                 new Vector3(22f, 0.08f, 14.5f), new Color(0.25f, 0.65f, 0.95f));
-            water.GetComponent<MeshRenderer>().sharedMaterial =
-                Visuals.Glossy(new Color(0.25f, 0.65f, 0.95f));
+            var waterMat = new Material(Visuals.StdShader);
+            waterMat.color = new Color(0.25f, 0.65f, 0.95f);
+            waterMat.mainTexture = SpeckleTexture(41, 0.88f, 1.45f);
+            waterMat.mainTextureScale = new Vector2(6f, 6f);
+            waterMat.SetFloat("_Glossiness", 0.92f);
+            waterMat.SetFloat("_Metallic", 0.05f);
+            water.GetComponent<MeshRenderer>().sharedMaterial = waterMat;
             Visuals.NoShadow(water);
             var shine = Visuals.Cylinder("BrilhoLago", pond.transform,
                 new Vector3(-2.5f, 0.20f, 1.5f),
@@ -1689,6 +1742,29 @@ namespace KartFamilia
 
         static void BuildSky(Transform root)
         {
+            // Cupula de ceu em degrade (shader em Resources: sempre entra
+            // no build, sem risco de stripping). Se nao carregar, fica a
+            // cor solida da camera — nunca tela preta/magenta.
+            var skyShader = Resources.Load<Shader>("SkyGradient");
+            if (skyShader != null)
+            {
+                var dome = GameObject.CreatePrimitive(PrimitiveType.Sphere);
+                dome.name = "CeuDegrade";
+                Object.Destroy(dome.GetComponent<Collider>());
+                dome.transform.SetParent(root, false);
+                dome.transform.localScale = Vector3.one * 1240f;
+                var skyMat = new Material(skyShader);
+                skyMat.SetColor("_TopColor", new Color(0.28f, 0.56f, 0.94f));
+                skyMat.SetColor("_HorizonColor", new Color(0.84f, 0.91f, 0.98f));
+                skyMat.SetColor("_BottomColor", new Color(0.60f, 0.76f, 0.60f));
+                Vector3 sunDir = Quaternion.Euler(50f, -35f, 0f) * Vector3.back;
+                skyMat.SetVector("_SunDir", new Vector4(sunDir.x, sunDir.y, sunDir.z, 0f));
+                var domeRenderer = dome.GetComponent<MeshRenderer>();
+                domeRenderer.sharedMaterial = skyMat;
+                domeRenderer.shadowCastingMode =
+                    UnityEngine.Rendering.ShadowCastingMode.Off;
+                domeRenderer.receiveShadows = false;
+            }
             // Sol quente de tarde, um pouco mais alto: sombras macias de
             // diorama sem acne na pista plana nem estouro do pastel
             var sun = new GameObject("Sol");
@@ -1696,12 +1772,12 @@ namespace KartFamilia
             sun.transform.rotation = Quaternion.Euler(50f, -35f, 0f);
             var light = sun.AddComponent<Light>();
             light.type = LightType.Directional;
-            light.color = new Color(1f, 0.90f, 0.73f);
-            light.intensity = 1.34f;
+            light.color = new Color(1f, 0.89f, 0.70f);
+            light.intensity = 1.38f;
             light.shadows = LightShadows.Soft;
             // Sombra um tiquinho mais presente: assenta kart e arvore
             // na grama sem endurecer o pastel
-            light.shadowStrength = 0.60f;
+            light.shadowStrength = 0.66f;
             light.shadowBias = 0.03f;
             light.shadowNormalBias = 0.45f;
             light.shadowNearPlane = 2f;
@@ -1711,7 +1787,7 @@ namespace KartFamilia
             // contida para a cor ficar pastel saturada, nao lavada.
             RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Trilight;
             RenderSettings.ambientSkyColor = new Color(0.58f, 0.74f, 0.96f);
-            RenderSettings.ambientEquatorColor = new Color(0.60f, 0.76f, 0.58f);
+            RenderSettings.ambientEquatorColor = new Color(0.66f, 0.78f, 0.58f);
             RenderSettings.ambientGroundColor = new Color(0.48f, 0.40f, 0.29f);
             // Ambiente um pouco mais contido e sol um pouco mais forte:
             // modelagem de brinquedo em vez de banho lavado
@@ -1722,9 +1798,9 @@ namespace KartFamilia
             // maquete sem apagar montanhas e casinhas do fundo. Cor
             // perto do fundo da camera para o horizonte nao ter costura
             RenderSettings.fog = true;
-            RenderSettings.fogColor = new Color(0.66f, 0.82f, 0.96f);
+            RenderSettings.fogColor = new Color(0.76f, 0.87f, 0.97f);
             RenderSettings.fogMode = FogMode.Linear;
-            RenderSettings.fogStartDistance = 155f;
+            RenderSettings.fogStartDistance = 175f;
             RenderSettings.fogEndDistance = 540f;
         }
     }
