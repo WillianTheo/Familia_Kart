@@ -181,7 +181,8 @@ namespace KartFamilia
         {
             if (_title != null) return;
             _panelTex = new Texture2D(1, 1);
-            _panelTex.SetPixel(0, 0, new Color(0.05f, 0.08f, 0.18f, 0.82f));
+            // Painel azul-petroleo translucido, combinando com o diorama
+            _panelTex.SetPixel(0, 0, new Color(0.07f, 0.22f, 0.30f, 0.78f));
             _panelTex.Apply();
             _title = new GUIStyle(GUI.skin.label) { fontSize = 44, fontStyle = FontStyle.Bold, alignment = TextAnchor.MiddleCenter };
             _title.normal.textColor = Color.white;

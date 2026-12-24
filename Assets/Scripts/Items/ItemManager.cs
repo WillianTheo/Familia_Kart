@@ -56,12 +56,18 @@ namespace KartFamilia
                     var go = new GameObject("CaixinhaSache");
                     go.transform.SetParent(root, false);
                     go.transform.position = p + Vector3.up * 0.85f;
-                    Visuals.Box("Caixa", go.transform, Vector3.zero, new Vector3(1.1f, 1.1f, 1.1f),
-                        new Color(0.98f, 0.62f, 0.20f));
+                    // Caixinha de sache envernizada, com fita e patinha em relevo
+                    Visuals.WithMaterial(Visuals.Box("Caixa", go.transform, Vector3.zero,
+                        new Vector3(1.1f, 1.1f, 1.1f), new Color(0.98f, 0.62f, 0.20f)),
+                        Visuals.Glossy(new Color(0.98f, 0.62f, 0.20f)));
                     Visuals.Box("Fita", go.transform, Vector3.zero, new Vector3(1.16f, 0.30f, 1.16f),
+                        new Color(0.95f, 0.30f, 0.45f));
+                    Visuals.Box("FitaCruzada", go.transform, Vector3.zero, new Vector3(0.30f, 1.16f, 1.16f),
                         new Color(0.95f, 0.30f, 0.45f));
                     Visuals.Sphere("Patinha", go.transform, new Vector3(0f, 0.62f, 0f),
                         new Vector3(0.55f, 0.22f, 0.55f), Color.white);
+                    Visuals.Sphere("PatinhaFrente", go.transform, new Vector3(0f, 0f, 0.58f),
+                        new Vector3(0.50f, 0.42f, 0.16f), Color.white);
                     _boxes.Add(new Box { Go = go, Respawn = 0f });
                 }
             }

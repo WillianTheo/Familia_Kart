@@ -9,9 +9,17 @@ versão com gráficos 3D de verdade.
 
 ## O que já está jogável nesta primeira versão
 
-- Circuito do Quintal em 3D: asfalto, bordas quadriculadas, grama, casa,
-  árvores, cones, montanhas, nuvens, sol com sombras.
-- Os 12 pilotos da família em karts low-poly montados por código, com as
+- Circuito do Quintal em 3D com visual de diorama de brinquedo estilo
+  Link's Awakening (remake): paleta pastel saturada, árvores fofas em cachos
+  de esferas (algumas floridas), casinhas com telhado colorido envernizado,
+  janelas acesas, floreiras e cerquinha branca, arbustos, flores e tufos de
+  grama, cones gordinhos com faixa branca, portal de largada listrado com
+  bandeirinhas, colinas e montanhas em camadas com neve, nuvens de algodão,
+  sol quente com sombras suaves, luz ambiente de hemisfério, neblina azul-ceu,
+  câmera de perseguição mais alta com FOV fechado e vinheta suave nos cantos.
+- Os 12 pilotos da família em karts de brinquedo envernizados e arredondados,
+  com pilotos chibi (cabeça grande, olhos com brilho, bochechas rosadas),
+  montados por código, com as
   cores e traços de cada um (barba grande do Willian, barba ralinha do
   Ellyan, óculos do José e da Vaine, mechas roxas da Vaine, Guri cinza frio,
   Mimita tricolor com preto predominante, Luna cinza-e-branca, Gaia preto de

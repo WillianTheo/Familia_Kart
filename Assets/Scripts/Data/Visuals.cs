@@ -3,28 +3,58 @@ using UnityEngine;
 
 namespace KartFamilia
 {
-    /// <summary>Materiais coloridos em cache e primitivas montadas por codigo.</summary>
+    /// <summary>
+    /// Materiais coloridos em cache e primitivas montadas por codigo.
+    /// Direcao de arte: diorama de brinquedo estilo Link's Awakening (remake) —
+    /// cores pastel saturadas, superficies macias com brilho de plastico,
+    /// formas arredondadas e fofas.
+    /// </summary>
     public static class Visuals
     {
         static readonly Dictionary<Color, Material> Cache = new Dictionary<Color, Material>();
+        static readonly Dictionary<Color, Material> GlossyCache = new Dictionary<Color, Material>();
         static Shader _shader;
 
+        static Shader Std
+        {
+            get
+            {
+                if (_shader == null) _shader = Shader.Find("Standard");
+                return _shader;
+            }
+        }
+
+        /// <summary>Material padrao do diorama: fosco macio, leve brilho de vinil.</summary>
         public static Material Mat(Color color)
         {
             Material m;
             if (Cache.TryGetValue(color, out m)) return m;
-            if (_shader == null) _shader = Shader.Find("Standard");
-            m = new Material(_shader);
+            m = new Material(Std);
             m.color = color;
-            m.SetFloat("_Glossiness", 0.25f);
+            m.SetFloat("_Metallic", 0f);
+            m.SetFloat("_Glossiness", 0.32f);
             Cache[color] = m;
+            return m;
+        }
+
+        /// <summary>Pintura de brinquedo envernizada (carroceria do kart, telhados).</summary>
+        public static Material Glossy(Color color)
+        {
+            Material m;
+            if (GlossyCache.TryGetValue(color, out m)) return m;
+            m = new Material(Std);
+            m.color = color;
+            m.SetFloat("_Metallic", 0.05f);
+            m.SetFloat("_Glossiness", 0.85f);
+            GlossyCache[color] = m;
             return m;
         }
 
         public static Material Emissive(Color color, float intensity)
         {
-            var m = new Material(Shader.Find("Standard"));
+            var m = new Material(Std);
             m.color = color;
+            m.SetFloat("_Glossiness", 0.4f);
             m.EnableKeyword("_EMISSION");
             m.SetColor("_EmissionColor", color * intensity);
             return m;
@@ -41,7 +71,10 @@ namespace KartFamilia
             go.transform.localPosition = localPos;
             go.transform.localRotation = Quaternion.Euler(localEuler);
             go.transform.localScale = localScale;
-            go.GetComponent<MeshRenderer>().sharedMaterial = Mat(color);
+            var renderer = go.GetComponent<MeshRenderer>();
+            renderer.sharedMaterial = Mat(color);
+            renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.On;
+            renderer.receiveShadow = true;
             return go;
         }
 
@@ -58,6 +91,18 @@ namespace KartFamilia
         public static GameObject Cylinder(string name, Transform parent, Vector3 pos, Vector3 scale, Color color, Vector3 euler = default(Vector3))
         {
             return Prim(PrimitiveType.Cylinder, name, parent, pos, scale, color, euler);
+        }
+
+        public static GameObject Capsule(string name, Transform parent, Vector3 pos, Vector3 scale, Color color, Vector3 euler = default(Vector3))
+        {
+            return Prim(PrimitiveType.Capsule, name, parent, pos, scale, color, euler);
+        }
+
+        /// <summary>Troca o material de um objeto criado pelas primitivas acima.</summary>
+        public static GameObject WithMaterial(GameObject go, Material material)
+        {
+            go.GetComponent<MeshRenderer>().sharedMaterial = material;
+            return go;
         }
 
         /// <summary>Cone low-poly gerado por codigo (orelhas, montanhas, telhados).</summary>
@@ -87,7 +132,10 @@ namespace KartFamilia
             mesh.SetTriangles(tris, 0);
             mesh.RecalculateNormals();
             go.AddComponent<MeshFilter>().sharedMesh = mesh;
-            go.AddComponent<MeshRenderer>().sharedMaterial = Mat(color);
+            var renderer = go.AddComponent<MeshRenderer>();
+            renderer.sharedMaterial = Mat(color);
+            renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.On;
+            renderer.receiveShadow = true;
             return go;
         }
     }

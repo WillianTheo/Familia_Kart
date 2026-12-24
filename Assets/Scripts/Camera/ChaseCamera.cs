@@ -20,13 +20,15 @@ namespace KartFamilia
         {
             float r = _headingSmooth * Mathf.Deg2Rad;
             Vector3 back = new Vector3(-Mathf.Sin(r), 0f, -Mathf.Cos(r));
-            float dist = Target != null && Target.IsBoosting ? 11.5f : 10f;
-            return Target.transform.position + back * dist + Vector3.up * 4.6f;
+            // Camera um pouco mais alta e afastada: leitura de diorama,
+            // com o kart emoldurado pela pista e pelo cenario fofo
+            float dist = Target != null && Target.IsBoosting ? 12.2f : 10.8f;
+            return Target.transform.position + back * dist + Vector3.up * 5.6f;
         }
 
         void LookAtTarget()
         {
-            Vector3 look = Target.transform.position + Target.Forward * 7f + Vector3.up * 1.4f;
+            Vector3 look = Target.transform.position + Target.Forward * 6.2f + Vector3.up * 1.15f;
             transform.LookAt(look);
         }
 
