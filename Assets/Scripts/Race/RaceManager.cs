@@ -35,9 +35,17 @@ namespace KartFamilia
         GUIStyle _title, _big, _label, _button, _small, _smallCenter;
         GUIStyle _subtitle, _cardName, _cardTrait, _attr, _attrVal, _badge;
         GUIStyle _startBtn, _rowName, _rowTime, _hudPos, _invisible;
+        GUIStyle _titleInk, _subtitleInk, _hudSpeed, _banner;
+        GUIStyle _countNum, _goText, _touchArrow, _chip, _diffSub, _dbg;
         Texture2D _whiteTex, _roundTex, _circleTex, _gradientTex;
-        int _hudLastLap = 1;          // so desenho: banner de ultima volta
+        int _hudLastLap = 1;          // so desenho: banner de volta
         float _finalLapBannerUntil;   // so desenho (Time.time)
+        string _lapBannerText = "";   // so desenho: "VOLTA 2"/"ULTIMA VOLTA!"
+        int _hudPrevPos = 1;          // so desenho: chip de posicao
+        int _hudPosDelta;             // so desenho: + ganhou / - perdeu
+        float _hudPosChipUntil;       // so desenho (realtime)
+        ItemKind _hudPrevItem = ItemKind.None; // so desenho: pop do item
+        float _hudItemPopUntil;       // so desenho (realtime)
         // Apelidos da familia: progresso do frame anterior por slot, para
         // detectar o instante em que dois karts se cruzam (ver abaixo).
         readonly float[] _prevProgress = new float[GridSize];
@@ -150,6 +158,12 @@ namespace KartFamilia
             GameAudio.SetFinalLapMusic(false);
             _hudLastLap = 1;
             _finalLapBannerUntil = 0f;
+            _lapBannerText = "";
+            _hudPrevPos = 1;
+            _hudPosDelta = 0;
+            _hudPosChipUntil = 0f;
+            _hudPrevItem = ItemKind.None;
+            _hudItemPopUntil = 0f;
             _prevLap = 1;
             _prevPosition = 1;
             _progressInit = false;
@@ -557,14 +571,32 @@ namespace KartFamilia
         // partir de w/h logicos (h ~720 sempre; w 960 em 4:3, 1280 em
         // 16:9, 1560 em 19.5:9). Nenhum comportamento de botao mudou.
 
-        static readonly Color InkDark = new Color(0.10f, 0.16f, 0.22f);
-        static readonly Color CreamCard = new Color(1f, 0.985f, 0.94f, 0.97f);
-        static readonly Color CreamSelected = new Color(1f, 0.96f, 0.82f, 0.99f);
-        static readonly Color Gold = new Color(1f, 0.80f, 0.22f);
-        static readonly Color TealPanel = new Color(0.06f, 0.24f, 0.32f, 0.82f);
-        static readonly Color TealDark = new Color(0.05f, 0.18f, 0.25f, 0.88f);
-        static readonly Color GoGreen = new Color(0.22f, 0.78f, 0.32f);
+        // Paleta unica da apresentacao (pass 3): creme quente + teal
+        // fundo + dourado, sem cor pura brigando com o cenario fofo.
+        // Texto sobre creme = InkDark/TealInk; sobre teal = CreamText.
+        static readonly Color InkDark = new Color(0.09f, 0.15f, 0.21f);
+        static readonly Color CreamCard = new Color(1f, 0.98f, 0.92f, 0.97f);
+        static readonly Color CreamSelected = new Color(1f, 0.95f, 0.80f, 0.99f);
+        static readonly Color CreamText = new Color(1f, 0.98f, 0.92f);
+        static readonly Color Gold = new Color(1f, 0.79f, 0.24f);
+        static readonly Color GoldDeep = new Color(0.92f, 0.62f, 0.16f);
+        static readonly Color TealPanel = new Color(0.05f, 0.23f, 0.31f, 0.84f);
+        static readonly Color TealDark = new Color(0.04f, 0.17f, 0.24f, 0.90f);
+        static readonly Color TealMid = new Color(0.13f, 0.36f, 0.44f, 0.95f);
+        static readonly Color TealInk = new Color(0.07f, 0.30f, 0.38f);
+        static readonly Color GoGreen = new Color(0.20f, 0.72f, 0.34f);
+        static readonly Color CoralRed = new Color(0.86f, 0.26f, 0.22f);
+        static readonly Color SkyText = new Color(0.82f, 0.93f, 0.98f);
+        static readonly Color ShadowInk = new Color(0.02f, 0.07f, 0.12f, 0.42f);
+        static readonly Color PanelEdge = new Color(1f, 0.98f, 0.92f, 0.32f);
+        static readonly Color BarTrack = new Color(0.84f, 0.86f, 0.87f);
         static readonly string[] AttrLabels = { "VEL", "ACE", "DIR", "PESO" };
+        static readonly string[] DiffLabels = { "passeio", "família", "turbo" };
+        static readonly ItemKind[] RouletteKinds =
+        {
+            ItemKind.AguinhaAzul, ItemKind.Sache, ItemKind.AguinhaPlanta,
+            ItemKind.Miado, ItemKind.MaoDoAmor, ItemKind.Cochilo,
+        };
         static readonly Difficulty[] DiffOptions =
             { Difficulty.Cc50, Difficulty.Cc100, Difficulty.Cc150 };
         static readonly Color[] MedalColors =
@@ -579,8 +611,8 @@ namespace KartFamilia
             _roundTex = RoundedTex(64, 14);
             _circleTex = CircleTex(64);
             _gradientTex = GradientTex();
-            _title = Style(46, true, TextAnchor.MiddleCenter, Color.white);
-            _subtitle = Style(19, false, TextAnchor.MiddleCenter, new Color(0.85f, 0.95f, 1f));
+            _title = Style(48, true, TextAnchor.MiddleCenter, CreamText);
+            _subtitle = Style(19, false, TextAnchor.MiddleCenter, SkyText);
             _big = Style(84, true, TextAnchor.MiddleCenter, Color.white);
             _label = Style(24, true, TextAnchor.MiddleLeft, Color.white);
             _small = Style(17, false, TextAnchor.MiddleLeft, Color.white);
@@ -588,13 +620,24 @@ namespace KartFamilia
             _button = Style(21, true, TextAnchor.MiddleCenter, Color.white);
             _startBtn = Style(30, true, TextAnchor.MiddleCenter, Color.white);
             _cardName = Style(25, true, TextAnchor.MiddleLeft, Color.white);
-            _cardTrait = Style(13, false, TextAnchor.MiddleLeft, new Color(0.32f, 0.38f, 0.44f));
-            _attr = Style(13, true, TextAnchor.MiddleLeft, InkDark);
+            _cardTrait = Style(13, false, TextAnchor.MiddleLeft, new Color(0.30f, 0.36f, 0.42f));
+            _attr = Style(13, true, TextAnchor.MiddleLeft, TealInk);
             _attrVal = Style(13, true, TextAnchor.MiddleRight, InkDark);
-            _badge = Style(13, true, TextAnchor.MiddleCenter, InkDark);
-            _rowName = Style(23, true, TextAnchor.MiddleLeft, Color.white);
-            _rowTime = Style(22, false, TextAnchor.MiddleRight, new Color(0.88f, 0.95f, 1f));
-            _hudPos = Style(36, true, TextAnchor.MiddleLeft, Color.white);
+            _badge = Style(13, true, TextAnchor.MiddleCenter, Color.white); // tingido no uso
+            _rowName = Style(23, true, TextAnchor.MiddleLeft, InkDark);
+            _rowTime = Style(22, false, TextAnchor.MiddleRight, TealInk);
+            _hudPos = Style(44, true, TextAnchor.MiddleLeft, CreamText);
+            _titleInk = Style(44, true, TextAnchor.MiddleCenter, InkDark);
+            _subtitleInk = Style(19, false, TextAnchor.MiddleCenter, TealInk);
+            _hudSpeed = Style(38, true, TextAnchor.MiddleLeft, CreamText);
+            // Estilos brancos abaixo sao tingidos via GUI.contentColor.
+            _banner = Style(42, true, TextAnchor.MiddleCenter, Color.white);
+            _countNum = Style(92, true, TextAnchor.MiddleCenter, Color.white);
+            _goText = Style(80, true, TextAnchor.MiddleCenter, Color.white);
+            _touchArrow = Style(56, true, TextAnchor.MiddleCenter, Color.white);
+            _chip = Style(20, true, TextAnchor.MiddleCenter, Color.white);
+            _diffSub = Style(13, false, TextAnchor.MiddleCenter, Color.white);
+            _dbg = Style(14, false, TextAnchor.MiddleCenter, Color.white);
             _invisible = new GUIStyle();
         }
 
@@ -605,6 +648,7 @@ namespace KartFamilia
                 fontSize = size,
                 fontStyle = bold ? FontStyle.Bold : FontStyle.Normal,
                 alignment = anchor,
+                wordWrap = false, // rotulo curto nunca quebra p/ 2a linha
             };
             s.normal.textColor = color;
             return s;
@@ -660,8 +704,8 @@ namespace KartFamilia
             for (int y = 0; y < 128; y++)
             {
                 float t = y / 127f; // 0 embaixo, 1 no topo da textura
-                tex.SetPixel(0, y, new Color(0.05f, 0.20f, 0.28f,
-                    Mathf.Lerp(0.52f, 0.86f, t)));
+                tex.SetPixel(0, y, new Color(0.04f, 0.19f, 0.27f,
+                    Mathf.Lerp(0.46f, 0.88f, t)));
             }
             tex.Apply();
             tex.wrapMode = TextureWrapMode.Clamp;
@@ -701,6 +745,63 @@ namespace KartFamilia
             GUI.Label(rect, text, style);
         }
 
+        // Texto grande com contorno: legivel sobre ceu/grama claros do
+        // diorama (contagem, VAI!, banners, titulo).
+        void OutlineLabel(Rect rect, string text, GUIStyle style, Color face)
+        {
+            Color old = GUI.contentColor;
+            GUI.contentColor = new Color(ShadowInk.r, ShadowInk.g,
+                ShadowInk.b, 0.85f * face.a);
+            GUI.Label(new Rect(rect.x - 2f, rect.y, rect.width, rect.height), text, style);
+            GUI.Label(new Rect(rect.x + 2f, rect.y, rect.width, rect.height), text, style);
+            GUI.Label(new Rect(rect.x, rect.y - 2f, rect.width, rect.height), text, style);
+            GUI.Label(new Rect(rect.x, rect.y + 3f, rect.width, rect.height), text, style);
+            GUI.contentColor = face;
+            GUI.Label(rect, text, style);
+            GUI.contentColor = old;
+        }
+
+        // Painel-placa do diorama: sombra macia + corpo + fio de luz
+        // creme no topo (brinquedo de madeira pintada).
+        void DrawPanel(Rect rect, Color fill)
+        {
+            DrawRound(new Rect(rect.x, rect.y + 5f, rect.width, rect.height),
+                ShadowInk);
+            DrawRound(rect, fill);
+            DrawRound(new Rect(rect.x + 12f, rect.y + 3f,
+                Mathf.Max(0f, rect.width - 24f), 3f), PanelEdge);
+        }
+
+        // Rotulo escalado em torno do centro (pop da contagem/VAI!):
+        // compoe sobre a matriz do HUD e restaura em seguida.
+        void ScaledLabel(Vector2 center, float w, float h, string text,
+            GUIStyle style, float scale, Color face)
+        {
+            Matrix4x4 old = GUI.matrix;
+            GUI.matrix = old * Matrix4x4.TRS(
+                new Vector3(center.x, center.y, 0f),
+                Quaternion.identity, Vector3.one * scale);
+            OutlineLabel(new Rect(-w * 0.5f, -h * 0.5f, w, h),
+                text, style, face);
+            GUI.matrix = old;
+        }
+
+        // Veu teal no topo/base da corrida: HUD e botoes de toque leem
+        // sobre qualquer cenario claro, sem caixa dura atras de tudo.
+        void DrawShade(float w, float h, bool top)
+        {
+            Color old = GUI.color;
+            GUI.color = new Color(1f, 1f, 1f, 0.42f);
+            if (top)
+                GUI.DrawTextureWithTexCoords(new Rect(0f, 0f, w, 168f),
+                    _gradientTex, new Rect(0f, 0f, 1f, 1f));
+            else
+                GUI.DrawTextureWithTexCoords(
+                    new Rect(0f, h - 168f, w, 168f),
+                    _gradientTex, new Rect(0f, 1f, 1f, -1f));
+            GUI.color = old;
+        }
+
         static bool Hovering(Rect rect)
         {
             return rect.Contains(Event.current.mousePosition);
@@ -711,13 +812,20 @@ namespace KartFamilia
         bool PillButton(Rect rect, string text, Color bg, Color fg, GUIStyle style)
         {
             bool hover = Hovering(rect);
-            Rect r = hover ? new Rect(rect.x, rect.y - 2f, rect.width, rect.height) : rect;
-            DrawRound(new Rect(r.x, r.y + 4f, r.width, r.height),
-                new Color(0f, 0.05f, 0.10f, 0.35f));
-            Color face = hover
-                ? new Color(Mathf.Min(1f, bg.r * 1.12f), Mathf.Min(1f, bg.g * 1.12f),
-                    Mathf.Min(1f, bg.b * 1.12f), bg.a)
-                : bg;
+            // Pressionado (mouse ou dedo): afunda 2px e escurece; o
+            // clique continua sendo o GUI.Button invisivel no rect
+            // original, entao nenhum comportamento muda.
+            bool pressed = hover && Input.GetMouseButton(0);
+            Rect r = pressed
+                ? new Rect(rect.x, rect.y + 2f, rect.width, rect.height)
+                : hover
+                    ? new Rect(rect.x, rect.y - 2f, rect.width, rect.height)
+                    : rect;
+            DrawRound(new Rect(r.x, r.y + (pressed ? 2f : 4f),
+                r.width, r.height), ShadowInk);
+            float k = pressed ? 0.86f : hover ? 1.12f : 1f;
+            Color face = new Color(Mathf.Min(1f, bg.r * k),
+                Mathf.Min(1f, bg.g * k), Mathf.Min(1f, bg.b * k), bg.a);
             DrawRound(r, face);
             Color old = GUI.contentColor;
             GUI.contentColor = fg;
@@ -738,24 +846,62 @@ namespace KartFamilia
             if (_state == RaceState.Menu) DrawMenu(w, h);
             else
             {
+                if (_state != RaceState.Finished)
+                {
+                    DrawShade(w, h, true);
+                    DrawShade(w, h, false);
+                }
                 DrawHud(w, h);
                 DrawDebugLine(w, h);
                 if (_state == RaceState.Countdown)
                 {
-                    string txt = _countdown > 2.6f ? "3" : _countdown > 1.6f ? "2" : "1";
-                    float pulse = 1f + 0.10f * Mathf.Sin(Time.realtimeSinceStartup * 9f);
-                    var disc = new Rect(w / 2f - 78f * pulse, h * 0.30f - 78f * pulse + 55f,
-                        156f * pulse, 156f * pulse);
-                    DrawCircle(disc, new Color(0.06f, 0.24f, 0.32f, 0.55f));
-                    DrawCircle(new Rect(disc.x + 6f, disc.y + 6f, disc.width - 12f, disc.height - 12f),
-                        new Color(1f, 0.80f, 0.22f, 0.28f));
-                    ShadowLabel(new Rect(0f, h * 0.30f, w, 110f), txt, _big);
+                    // Placa redonda creme com aro dourado: o numero
+                    // nasce grande (pop) e assenta a cada segundo.
+                    Vector4 si = PlayerInputReader.SafeInsets();
+                    float cx = w / 2f + (si.x - si.z) * 0.5f;
+                    float cy = h * 0.34f + si.y * 0.5f;
+                    float x = Mathf.Max(0f, _countdown - 0.6f); // 3..0
+                    int n = Mathf.Clamp(Mathf.CeilToInt(x), 1, 3);
+                    float phase = x - n + 1f; // 1 no nascimento, 0 no fim
+                    float pop = 1f + 0.34f * phase * phase * phase;
+                    float d = 168f * (1f + 0.08f * phase * phase);
+                    DrawCircle(new Rect(cx - d * 0.5f, cy - d * 0.5f + 6f, d, d),
+                        ShadowInk);
+                    DrawCircle(new Rect(cx - d * 0.5f, cy - d * 0.5f, d, d), Gold);
+                    float inner = d - 16f;
+                    DrawCircle(new Rect(cx - inner * 0.5f, cy - inner * 0.5f,
+                        inner, inner), CreamCard);
+                    ScaledLabel(new Vector2(cx, cy), 150f, 120f,
+                        n.ToString(), _countNum, pop, InkDark);
+                    // Tres pontinhos: quantos numeros ainda faltam.
+                    for (int i = 0; i < 3; i++)
+                    {
+                        float dx = cx + (i - 1) * 34f;
+                        DrawCircle(new Rect(dx - 8f, cy + d * 0.5f + 16f, 16f, 16f),
+                            i < n ? Gold : new Color(1f, 0.98f, 0.92f, 0.35f));
+                    }
                 }
                 else if (_state == RaceState.Racing && _goTimer > 0f)
                 {
-                    DrawCircle(new Rect(w / 2f - 105f, h * 0.30f - 50f, 210f, 210f),
-                        new Color(0.22f, 0.78f, 0.32f, 0.40f));
-                    ShadowLabel(new Rect(0f, h * 0.30f, w, 110f), "VAI!", _big);
+                    // VAI! verde com aro creme, pop de saida e fade no fim.
+                    Vector4 si = PlayerInputReader.SafeInsets();
+                    float cx = w / 2f + (si.x - si.z) * 0.5f;
+                    float cy = h * 0.34f + si.y * 0.5f;
+                    float t = Mathf.Clamp01(_goTimer / 0.7f);
+                    float alpha = Mathf.Clamp01(_goTimer / 0.18f);
+                    float d = 216f * (1f + 0.10f * t * t);
+                    DrawCircle(new Rect(cx - d * 0.5f, cy - d * 0.5f + 6f, d, d),
+                        new Color(ShadowInk.r, ShadowInk.g, ShadowInk.b,
+                            ShadowInk.a * alpha));
+                    Color ring = CreamCard; ring.a = alpha;
+                    DrawCircle(new Rect(cx - d * 0.5f, cy - d * 0.5f, d, d), ring);
+                    float inner = d - 16f;
+                    Color face = GoGreen; face.a = 0.96f * alpha;
+                    DrawCircle(new Rect(cx - inner * 0.5f, cy - inner * 0.5f,
+                        inner, inner), face);
+                    Color txt = CreamText; txt.a = alpha;
+                    ScaledLabel(new Vector2(cx, cy), 240f, 120f, "VAI!",
+                        _goText, 1f + 0.42f * t * t, txt);
                 }
                 if ((_state == RaceState.Racing || _state == RaceState.Countdown)
                     && Input.touchSupported && !_paused)
@@ -788,31 +934,39 @@ namespace KartFamilia
         void DrawMenu(float w, float h)
         {
             GUI.DrawTexture(new Rect(0f, 0f, w, h), _gradientTex);
-            float margin = 24f;
-            ShadowLabel(new Rect(0f, 6f, w, 58f), "Kart da Família", _title);
-            GUI.Label(new Rect(0f, 64f, w, 28f),
+            // Area segura: notch/cantos nao comem titulo, grade nem rodape.
+            Vector4 s = PlayerInputReader.SafeInsets();
+            float margin = 24f + Mathf.Max(s.x, s.z);
+            float gridW = Mathf.Min(w - margin * 2f, 1220f);
+            float x0 = (w - gridW) / 2f;
+
+            OutlineLabel(new Rect(0f, 4f + s.y, w, 60f),
+                "Kart da Família", _title, CreamText);
+            float subW = Mathf.Min(620f, w - margin * 2f);
+            var subPill = new Rect((w - subW) / 2f, 66f + s.y, subW, 30f);
+            DrawRound(subPill, new Color(TealDark.r, TealDark.g, TealDark.b, 0.72f));
+            GUI.Label(subPill,
                 "Circuito do Quintal · 3 voltas · escolha seu piloto", _subtitle);
 
-            // Selo da pista (esquerda) e som (direita), fora do titulo.
+            // Selo da pista e som alinhados com as bordas da grade.
             // Em janela estreita o selo some (o subtitulo ja diz a pista)
             // em vez de atropelar o titulo centralizado.
             if (w >= 980f)
             {
-                DrawRound(new Rect(margin, 16f, 252f, 42f), TealDark);
-                GUI.Label(new Rect(margin, 16f, 252f, 42f), "Circuito do Quintal", _smallCenter);
+                DrawRound(new Rect(x0, 16f + s.y, 252f, 42f), TealDark);
+                GUI.Label(new Rect(x0, 16f + s.y, 252f, 42f),
+                    "Circuito do Quintal", _smallCenter);
             }
-            if (PillButton(new Rect(w - margin - 196f, 16f, 196f, 42f),
+            if (PillButton(new Rect(x0 + gridW - 196f, 16f + s.y, 196f, 42f),
                 GameAudio.Muted ? "Som: desligado" : "Som: ligado",
-                TealDark, Color.white, _button))
+                TealDark, CreamText, _button))
                 GameAudio.ToggleMuted();
 
             // Grade de pilotos: 4x3 ocupando o miolo da tela
-            float gridY = 104f;
-            float footerH = 148f;
+            float gridY = 108f + s.y;
+            float footerH = 150f + s.w;
             float gridH = Mathf.Max(240f, h - gridY - footerH);
             float cellH = gridH / 3f;
-            float gridW = Mathf.Min(w - margin * 2f, 1220f);
-            float x0 = (w - gridW) / 2f;
             float cellW = gridW / 4f;
             float gap = 10f;
             for (int i = 0; i < Roster.All.Length; i++)
@@ -848,14 +1002,25 @@ namespace KartFamilia
             {
                 var rect = new Rect(segX + i * segW, yF, segW - 6f, 52f);
                 bool active = _difficulty == diffs[i];
-                if (PillButton(rect, ((int)diffs[i]) + "cc",
-                    active ? Gold : new Color(0.16f, 0.38f, 0.46f, 0.95f),
-                    active ? InkDark : Color.white, _button))
+                if (PillButton(rect, "", active ? Gold : TealMid,
+                    CreamText, _button))
                 { _difficulty = diffs[i]; GameAudio.PlayUiMove(); }
+                Color old = GUI.contentColor;
+                GUI.contentColor = active ? InkDark : CreamText;
+                GUI.Label(new Rect(rect.x, rect.y + 3f, rect.width, 30f),
+                    ((int)diffs[i]) + "cc", _button);
+                GUI.contentColor = active
+                    ? new Color(InkDark.r, InkDark.g, InkDark.b, 0.72f)
+                    : SkyText;
+                GUI.Label(new Rect(rect.x, rect.y + 31f, rect.width, 18f),
+                    DiffLabels[i], _diffSub);
+                GUI.contentColor = old;
             }
             var sel = _selectedPilot >= 0 && _selectedPilot < Roster.All.Length
                 ? Roster.All[_selectedPilot] : null;
-            GUI.Label(new Rect(x0, yF + 66f, startX - x0 - 16f, 30f),
+            if (sel != null)
+                DrawCircle(new Rect(x0, yF + 72f, 16f, 16f), sel.KartColor);
+            GUI.Label(new Rect(x0 + 24f, yF + 66f, startX - x0 - 40f, 30f),
                 "Piloto: " + (sel != null ? sel.Name : "-") + " · "
                 + ((int)_difficulty) + "cc · grade de 8 karts",
                 _small);
@@ -866,9 +1031,15 @@ namespace KartFamilia
                 startRect.center.x - startRect.width * pulse * 0.5f,
                 startRect.center.y - startRect.height * pulse * 0.5f,
                 startRect.width * pulse, startRect.height * pulse);
-            if (PillButton(startDraw, "CORRER!", GoGreen, Color.white, _startBtn))
+            // Aro dourado: o botao principal e o trofeu do menu.
+            DrawRound(new Rect(startDraw.x - 5f, startDraw.y - 5f,
+                startDraw.width + 10f, startDraw.height + 10f), Gold);
+            if (PillButton(startDraw, "CORRER!", GoGreen, CreamText, _startBtn))
                 StartRace();
-            GUI.Label(new Rect(0f, h - 34f, w, 28f),
+            float hintW = Mathf.Min(900f, w - margin * 2f);
+            var hint = new Rect((w - hintW) / 2f, h - 36f - s.w, hintW, 28f);
+            DrawRound(hint, new Color(TealDark.r, TealDark.g, TealDark.b, 0.72f));
+            GUI.Label(hint,
                 "Teclado: setas/WASD + Espaço (item) · Controle: analógico + R1 · Celular: botões na tela",
                 _smallCenter);
         }
@@ -876,40 +1047,60 @@ namespace KartFamilia
         void DrawPilotCard(Rect rect, RacerDef def, bool selected)
         {
             if (def == null) return;
-            // Sombra, borda dourada do selecionado e corpo creme
+            // Sombra, brilho/borda dourada do selecionado e corpo creme
             DrawRound(new Rect(rect.x, rect.y + 5f, rect.width, rect.height),
-                new Color(0f, 0.05f, 0.10f, 0.38f));
+                ShadowInk);
             if (selected)
-                DrawRound(new Rect(rect.x - 4f, rect.y - 4f, rect.width + 8f, rect.height + 8f),
-                    Gold);
+            {
+                DrawRound(new Rect(rect.x - 9f, rect.y - 9f,
+                    rect.width + 18f, rect.height + 18f),
+                    new Color(Gold.r, Gold.g, Gold.b, 0.32f));
+                DrawRound(new Rect(rect.x - 4f, rect.y - 4f,
+                    rect.width + 8f, rect.height + 8f), Gold);
+            }
+            else if (Hovering(rect))
+            {
+                DrawRound(new Rect(rect.x - 2f, rect.y - 2f,
+                    rect.width + 4f, rect.height + 4f),
+                    new Color(CreamText.r, CreamText.g, CreamText.b, 0.75f));
+            }
             DrawRound(rect, selected ? CreamSelected : CreamCard);
 
-            // Faixa superior na cor do kart (escurecida p/ nome branco ler)
-            Color band = def.KartColor * 0.74f;
+            // Faixa superior na cor do kart, escurecida conforme o
+            // brilho dela para o nome creme ler em qualquer piloto
+            // (Gaia dourada e Luna azul-clara eram as piores).
+            Color kc = def.KartColor;
+            float lum = 0.299f * kc.r + 0.587f * kc.g + 0.114f * kc.b;
+            float darken = lum > 0.55f ? 0.50f : lum > 0.35f ? 0.66f : 0.82f;
+            Color band = kc * darken;
             band.a = 1f;
             DrawRound(new Rect(rect.x, rect.y, rect.width, 44f), band);
             DrawSolid(new Rect(rect.x, rect.y + 32f, rect.width, 12f), band);
             ShadowLabel(new Rect(rect.x + 14f, rect.y + 4f, rect.width - 84f, 38f),
                 def.Name, _cardName);
-            // Selo: VOCÊ no selecionado, GATO/FAMÍLIA nos demais
+            // Selo com contraste garantido: VOCÊ dourado, GATO teal,
+            // FAMÍLIA creme — texto sempre do lado oposto do fundo.
             var badgeRect = new Rect(rect.xMax - 76f, rect.y + 9f, 64f, 27f);
+            bool isCat = def.Kind == PilotKind.Cat;
             DrawRound(badgeRect, selected ? Gold
-                : new Color(1f, 1f, 1f, 0.28f));
+                : isCat ? TealMid
+                : new Color(CreamCard.r, CreamCard.g, CreamCard.b, 0.94f));
             Color old = GUI.contentColor;
-            GUI.contentColor = selected ? InkDark : Color.white;
+            GUI.contentColor = selected || !isCat ? InkDark : CreamText;
             GUI.Label(badgeRect,
-                selected ? "VOCÊ" : def.Kind == PilotKind.Cat ? "GATO" : "FAMÍLIA",
-                _badge);
+                selected ? "VOCÊ" : isCat ? "GATO" : "FAMÍLIA", _badge);
             GUI.contentColor = old;
 
             if (rect.height >= 125f)
                 GUI.Label(new Rect(rect.x + 14f, rect.y + 48f, rect.width - 24f, 24f),
                     PilotTrait(def.Name), _cardTrait);
 
-            // Barras de atributo 2x2 (VEL/ACE/DIR/PESO, escala 0..10)
+            // Barras de atributo 2x2 (VEL/ACE/DIR/PESO, escala 0..10):
+            // trilho claro, preenchimento na cor da faixa (dourado no
+            // 8+), brilho de brinquedo e marquinha no meio da escala.
             float barsY = rect.y + Mathf.Min(78f, rect.height * 0.54f);
             float colW = (rect.width - 40f) * 0.5f;
-            float rowH = Mathf.Max(20f, (rect.yMax - barsY - 8f) * 0.5f);
+            float rowH = Mathf.Max(20f, (rect.yMax - barsY - 14f) * 0.5f);
             for (int k = 0; k < 4; k++)
             {
                 int value = k == 0 ? def.Vel : k == 1 ? def.Ace
@@ -923,55 +1114,140 @@ namespace KartFamilia
                     Mathf.Max(0f, colW - 66f), 11f);
                 if (track.width > 0f)
                 {
-                    DrawRound(track, new Color(0.82f, 0.85f, 0.88f));
-                    Color fill = value >= 8 ? Gold : band;
-                    DrawRound(new Rect(track.x, track.y,
-                        Mathf.Min(track.width,
-                            Mathf.Max(11f, track.width * value / 10f)),
-                        track.height), fill);
+                    DrawRound(track, BarTrack);
+                    Color fill = value >= 8 ? GoldDeep : band;
+                    float fw = Mathf.Min(track.width,
+                        Mathf.Max(11f, track.width * value / 10f));
+                    DrawRound(new Rect(track.x, track.y, fw, track.height), fill);
+                    DrawRound(new Rect(track.x, track.y, fw, 5f),
+                        new Color(1f, 1f, 1f, 0.28f));
+                    DrawSolid(new Rect(track.x + track.width * 0.5f - 1f,
+                        track.y, 2f, track.height),
+                        new Color(CreamCard.r, CreamCard.g, CreamCard.b, 0.85f));
                 }
                 GUI.Label(new Rect(bx + colW - 22f, by, 22f, 20f),
                     value.ToString(), _attrVal);
             }
+            // Filete na cor do kart fechando o cartao por baixo.
+            DrawRound(new Rect(rect.x + 16f, rect.yMax - 9f,
+                Mathf.Max(0f, rect.width - 32f), 4f), kc);
         }
 
         static Color ItemColor(ItemKind kind)
         {
             switch (kind)
             {
-                case ItemKind.AguinhaAzul: return new Color(0.25f, 0.60f, 0.98f);
-                case ItemKind.AguinhaPlanta: return new Color(0.35f, 0.80f, 0.40f);
-                case ItemKind.Sache: return new Color(0.98f, 0.55f, 0.20f);
-                case ItemKind.MaoDoAmor: return new Color(0.98f, 0.50f, 0.75f);
-                case ItemKind.Miado: return new Color(0.75f, 0.45f, 0.98f);
-                case ItemKind.Cochilo: return new Color(0.45f, 0.55f, 0.95f);
-                default: return new Color(0.75f, 0.80f, 0.85f);
+                case ItemKind.AguinhaAzul: return new Color(0.30f, 0.62f, 0.92f);
+                case ItemKind.AguinhaPlanta: return new Color(0.42f, 0.78f, 0.45f);
+                case ItemKind.Sache: return new Color(0.95f, 0.58f, 0.28f);
+                case ItemKind.MaoDoAmor: return new Color(0.96f, 0.55f, 0.72f);
+                case ItemKind.Miado: return new Color(0.72f, 0.52f, 0.92f);
+                case ItemKind.Cochilo: return new Color(0.50f, 0.60f, 0.92f);
+                default: return new Color(0.72f, 0.78f, 0.82f);
             }
         }
 
         void DrawHud(float w, float h)
         {
             if (_player == null) return;
+            // Paineis recuados pela area segura (notch/cantos): o
+            // centro util desloca junto para banners nao desalinharem.
+            Vector4 s = PlayerInputReader.SafeInsets();
+            float cx = w / 2f + (s.x - s.z) * 0.5f;
+            float now = Time.realtimeSinceStartup;
+
+            // Feedback so de desenho: chip de posicao, pop do item e
+            // banner de volta. Nenhum estado de corrida muda aqui.
+            if (_player.Position != _hudPrevPos)
+            {
+                if (_state == RaceState.Racing)
+                {
+                    _hudPosDelta = _hudPrevPos - _player.Position;
+                    _hudPosChipUntil = now + 1.4f;
+                }
+                _hudPrevPos = _player.Position;
+            }
+            if (_player.HeldItem != _hudPrevItem)
+            {
+                if (_player.HeldItem != ItemKind.None)
+                    _hudItemPopUntil = now + 0.45f;
+                _hudPrevItem = _player.HeldItem;
+            }
+            if (_player.Lap != _hudLastLap)
+            {
+                _hudLastLap = _player.Lap;
+                if (_state == RaceState.Racing && _player.Lap == TotalLaps)
+                {
+                    _lapBannerText = "ÚLTIMA VOLTA!";
+                    _finalLapBannerUntil = Time.time + 2.5f;
+                }
+                else if (_state == RaceState.Racing
+                    && _player.Lap > 1 && _player.Lap < TotalLaps)
+                {
+                    _lapBannerText = "VOLTA " + _player.Lap;
+                    _finalLapBannerUntil = Time.time + 1.8f;
+                }
+            }
+
             // Painel esquerdo: posicao grande, volta e item com cor propria
-            DrawRound(new Rect(14f, 12f, 308f, 112f), TealPanel);
-            ShadowLabel(new Rect(30f, 16f, 130f, 52f), _player.Position + "º", _hudPos);
-            GUI.Label(new Rect(118f, 34f, 70f, 30f), "de " + GridSize, _small);
-            var lapPill = new Rect(196f, 24f, 110f, 36f);
+            var panel = new Rect(14f + s.x, 12f + s.y, 322f, 118f);
+            DrawPanel(panel, TealPanel);
+            if (_player.Def != null)
+                DrawRound(new Rect(panel.x + 10f, panel.y + 14f, 6f, 90f),
+                    _player.Def.KartColor);
+            ShadowLabel(new Rect(panel.x + 28f, panel.y + 8f, 110f, 56f),
+                _player.Position + "º", _hudPos);
+            GUI.Label(new Rect(panel.x + 106f, panel.y + 32f, 70f, 30f),
+                "de " + GridSize, _small);
+            var lapPill = new Rect(panel.x + 196f, panel.y + 18f, 112f, 38f);
             bool finalLap = _player.Lap >= TotalLaps;
-            DrawRound(lapPill, finalLap ? Gold : new Color(0.16f, 0.38f, 0.46f, 0.95f));
+            DrawRound(lapPill, finalLap ? Gold : TealMid);
             Color old = GUI.contentColor;
-            GUI.contentColor = finalLap ? InkDark : Color.white;
-            GUI.Label(lapPill, "Volta " + Mathf.Min(_player.Lap, TotalLaps) + "/" + TotalLaps,
-                _smallCenter);
+            GUI.contentColor = finalLap ? InkDark : CreamText;
+            GUI.Label(lapPill, "Volta " + Mathf.Min(_player.Lap, TotalLaps)
+                + "/" + TotalLaps, _smallCenter);
             GUI.contentColor = old;
 
+            // Chip +1/-1 subindo e sumindo ao lado da posicao.
+            if (now < _hudPosChipUntil && _hudPosDelta != 0)
+            {
+                float remain = _hudPosChipUntil - now;
+                float rise = (1.4f - remain) * 9f;
+                float alpha = Mathf.Clamp01(remain / 0.45f);
+                Color chipBg = _hudPosDelta > 0 ? GoGreen : CoralRed;
+                chipBg.a = 0.94f * alpha;
+                var chip = new Rect(panel.x + 140f, panel.y + 14f - rise,
+                    58f, 30f);
+                DrawRound(chip, chipBg);
+                GUI.contentColor = new Color(CreamText.r, CreamText.g,
+                    CreamText.b, alpha);
+                GUI.Label(chip, (_hudPosDelta > 0 ? "▲ +" : "▼ -")
+                    + Mathf.Abs(_hudPosDelta), _chip);
+                GUI.contentColor = old;
+            }
+
+            // Item: casinha propria; na roleta as cores ciclam e a
+            // borda pulsa dourada, ao cair o item da um pop.
+            var slot = new Rect(panel.x + 28f, panel.y + 70f, 44f, 40f);
+            bool roulette = _player.ItemRoulette > 0f;
+            if (roulette)
+            {
+                float pulse = 0.55f + 0.40f
+                    * Mathf.Sin(Time.realtimeSinceStartup * 12f);
+                DrawRound(new Rect(slot.x - 3f, slot.y - 3f,
+                    slot.width + 6f, slot.height + 6f),
+                    new Color(Gold.r, Gold.g, Gold.b, pulse));
+            }
+            DrawRound(slot, TealDark);
             string item;
             Color dot;
-            if (_player.ItemRoulette > 0f)
+            if (roulette)
             {
-                int dots = 1 + (int)(Time.time * 6f) % 3;
-                item = "Item" + new string('.', dots);
-                dot = Gold;
+                int idx = (int)(Time.realtimeSinceStartup * 9f)
+                    % RouletteKinds.Length;
+                dot = ItemColor(RouletteKinds[idx]);
+                int dots = 1 + (int)(Time.realtimeSinceStartup * 6f) % 3;
+                item = "Sorteando" + new string('.', dots);
             }
             else if (_player.HeldItem != ItemKind.None)
             {
@@ -979,40 +1255,98 @@ namespace KartFamilia
                 dot = ItemColor(_player.HeldItem);
             }
             else { item = "Sem item"; dot = ItemColor(ItemKind.None); }
-            DrawCircle(new Rect(30f, 82f, 22f, 22f), dot);
-            GUI.Label(new Rect(62f, 76f, 240f, 34f), item, _label);
+            float popK = now < _hudItemPopUntil
+                ? (_hudItemPopUntil - now) / 0.45f : 0f;
+            float dotD = 26f * (1f + 0.45f * popK * popK);
+            DrawCircle(new Rect(slot.center.x - dotD * 0.5f,
+                slot.center.y - dotD * 0.5f, dotD, dotD), dot);
+            DrawCircle(new Rect(slot.center.x - dotD * 0.22f,
+                slot.center.y - dotD * 0.30f, dotD * 0.30f, dotD * 0.30f),
+                new Color(1f, 1f, 1f, 0.45f));
+            GUI.contentColor = SkyText;
+            GUI.Label(new Rect(panel.x + 86f, panel.y + 64f, 120f, 20f),
+                "ITEM", _diffSub);
+            GUI.contentColor = _player.HeldItem != ItemKind.None || roulette
+                ? CreamText : new Color(SkyText.r, SkyText.g, SkyText.b, 0.75f);
+            GUI.Label(new Rect(panel.x + 86f, panel.y + 82f, 226f, 34f),
+                item, _label);
+            GUI.contentColor = old;
 
-            // Painel direito: velocidade e cilindrada
-            DrawRound(new Rect(w - 222f, 12f, 208f, 84f), TealPanel);
+            // Painel direito: velocidade, barrinha, tempo e estado
+            var speed = new Rect(w - 14f - s.z - 224f, 12f + s.y, 224f, 118f);
+            DrawPanel(speed, TealPanel);
             int kmh = Mathf.RoundToInt(Mathf.Abs(_player.Speed) * 3.6f);
-            ShadowLabel(new Rect(w - 206f, 16f, 180f, 46f), kmh + " km/h", _label);
-            GUI.Label(new Rect(w - 206f, 56f, 180f, 28f),
-                ((int)_difficulty) + "cc · "
-                + (_player.Def != null ? _player.Def.Name : "-"), _small);
-
-            // Banner de ultima volta (so desenho, 2.5s ao entrar nela)
-            if (_player.Lap != _hudLastLap)
+            ShadowLabel(new Rect(speed.x + 18f, speed.y + 6f, 110f, 50f),
+                kmh.ToString(), _hudSpeed);
+            GUI.Label(new Rect(speed.x + 104f, speed.y + 24f, 70f, 28f),
+                "km/h", _small);
+            var bar = new Rect(speed.x + 18f, speed.y + 60f,
+                speed.width - 36f, 10f);
+            DrawRound(bar, TealDark);
+            float fillW = bar.width * Mathf.Clamp01(kmh / 125f);
+            if (fillW > 4f)
             {
-                _hudLastLap = _player.Lap;
-                if (_player.Lap == TotalLaps && _state == RaceState.Racing)
-                    _finalLapBannerUntil = Time.time + 2.5f;
+                DrawRound(new Rect(bar.x, bar.y, fillW, bar.height),
+                    _player.IsBoosting ? Gold
+                        : new Color(0.38f, 0.76f, 0.80f));
+                DrawRound(new Rect(bar.x, bar.y, fillW, 4f),
+                    new Color(1f, 1f, 1f, 0.30f));
             }
-            if (Time.time < _finalLapBannerUntil && _state == RaceState.Racing)
+            GUI.Label(new Rect(speed.x + 18f, speed.y + 78f, 150f, 30f),
+                FormatTime(Mathf.Max(0f, _player.RaceTime)) + " · "
+                + ((int)_difficulty) + "cc", _small);
+            if (_player.IsBoosting || _player.IsInvincible)
             {
-                var banner = new Rect(w / 2f - 230f, h * 0.16f, 460f, 62f);
-                DrawRound(banner, new Color(1f, 0.80f, 0.22f, 0.92f));
-                Color oc = GUI.contentColor;
+                bool boost = _player.IsBoosting;
+                var tag = new Rect(speed.xMax - 118f, speed.y + 78f, 100f, 30f);
+                DrawRound(tag, boost ? Gold
+                    : ItemColor(ItemKind.MaoDoAmor));
                 GUI.contentColor = InkDark;
-                GUI.Label(banner, "ÚLTIMA VOLTA!", _title);
-                GUI.contentColor = oc;
+                GUI.Label(tag, boost ? "TURBO!" : "INVENCÍVEL", _badge);
+                GUI.contentColor = old;
+            }
+
+            // Banner de volta (dourado na ultima, teal nas demais),
+            // com fade de saida; some na pausa junto com o relogio.
+            if (Time.time < _finalLapBannerUntil
+                && _state == RaceState.Racing && _lapBannerText.Length > 0)
+            {
+                bool isFinal = _player.Lap >= TotalLaps;
+                float bw = isFinal ? 480f : 360f;
+                float alpha = Mathf.Clamp01(
+                    (_finalLapBannerUntil - Time.time) / 0.4f);
+                var banner = new Rect(cx - bw * 0.5f, h * 0.15f + s.y, bw, 64f);
+                DrawRound(new Rect(banner.x, banner.y + 5f,
+                    banner.width, banner.height),
+                    new Color(ShadowInk.r, ShadowInk.g, ShadowInk.b,
+                        ShadowInk.a * alpha));
+                Color bg = isFinal ? Gold : TealPanel;
+                bg.a = (isFinal ? 0.94f : 0.88f) * alpha;
+                DrawRound(banner, bg);
+                Color fg = isFinal ? InkDark : CreamText;
+                fg.a = alpha;
+                OutlineLabel(banner, _lapBannerText, _banner, fg);
             }
 
             if (_player.WrongWay)
             {
-                float a = 0.72f + 0.28f * Mathf.Sin(Time.time * 10f);
-                var banner = new Rect(w / 2f - 260f, h * 0.22f, 520f, 64f);
-                DrawRound(banner, new Color(0.88f, 0.22f, 0.20f, a));
-                ShadowLabel(banner, "SENTIDO ERRADO!", _title);
+                float a = 0.78f + 0.22f
+                    * Mathf.Sin(Time.realtimeSinceStartup * 10f);
+                var banner = new Rect(cx - 270f, h * 0.25f + s.y, 540f, 68f);
+                DrawRound(new Rect(banner.x - 3f, banner.y - 3f,
+                    banner.width + 6f, banner.height + 6f),
+                    new Color(CreamText.r, CreamText.g, CreamText.b, 0.9f * a));
+                Color bg = CoralRed; bg.a = a;
+                DrawRound(banner, bg);
+                var bang = new Rect(banner.x + 16f, banner.center.y - 21f,
+                    42f, 42f);
+                DrawCircle(bang, CreamCard);
+                GUI.contentColor = CoralRed;
+                GUI.Label(bang, "!", _banner);
+                GUI.contentColor = old;
+                OutlineLabel(new Rect(banner.x + 52f, banner.y,
+                    banner.width - 52f, banner.height),
+                    "SENTIDO ERRADO!", _banner, CreamText);
             }
         }
 
@@ -1037,27 +1371,42 @@ namespace KartFamilia
             // Embaixo, no centro, logo acima dos botoes de toque: no topo
             // ela atropelava os paineis do HUD em telas 4:3 (w=960).
             float dbgY = PlayerInputReader.TouchRectGas(w, h).y - 38f;
-            var rect = new Rect(w / 2f - 330f, dbgY, 660f, 30f);
-            DrawRound(rect, new Color(0f, 0f, 0f, 0.55f));
-            GUI.Label(rect, line, _smallCenter);
+            Vector4 si = PlayerInputReader.SafeInsets();
+            float cx = w / 2f + (si.x - si.z) * 0.5f;
+            float dbgW = Mathf.Min(780f, w - 24f);
+            var rect = new Rect(cx - dbgW * 0.5f, dbgY, dbgW, 30f);
+            DrawRound(rect, new Color(0.02f, 0.05f, 0.08f, 0.55f));
+            GUI.Label(rect, line, _dbg);
             if (!string.IsNullOrEmpty(_lastError))
             {
-                var er = new Rect(w / 2f - 430f, dbgY - 34f, 860f, 30f);
+                float errW = Mathf.Min(880f, w - 24f);
+                var er = new Rect(cx - errW * 0.5f, dbgY - 34f, errW, 30f);
                 DrawRound(er, new Color(0.55f, 0.08f, 0.08f, 0.92f));
-                GUI.Label(er, "ERRO " + _lastError, _smallCenter);
+                GUI.Label(er, "ERRO " + _lastError, _dbg);
             }
         }
 
         void DrawTouchButton(Rect rect, string text, GUIStyle style, bool active)
         {
+            // Mesmo retangulo de sempre (quem le o dedo e o
+            // PlayerInputReader): aro creme, face teal translucida e
+            // ativo dourado afundando 2px, como botao de brinquedo.
             DrawRound(new Rect(rect.x, rect.y + 4f, rect.width, rect.height),
-                new Color(0f, 0.05f, 0.10f, 0.30f));
-            DrawRound(rect, active
-                ? new Color(1f, 0.80f, 0.22f, 0.92f)
-                : new Color(0.06f, 0.24f, 0.32f, 0.52f));
+                ShadowInk);
+            DrawRound(rect, new Color(CreamText.r, CreamText.g,
+                CreamText.b, active ? 0.95f : 0.50f));
+            float inset = active ? 5f : 3f;
+            var face = new Rect(rect.x + inset,
+                rect.y + inset + (active ? 2f : 0f),
+                rect.width - inset * 2f, rect.height - inset * 2f);
+            Color bg = active ? Gold : TealPanel;
+            if (!active) bg.a = 0.58f;
+            DrawRound(face, bg);
+            DrawRound(new Rect(face.x + 8f, face.y + 4f,
+                Mathf.Max(0f, face.width - 16f), 3f), PanelEdge);
             Color old = GUI.contentColor;
-            GUI.contentColor = active ? InkDark : Color.white;
-            GUI.Label(rect, text, style);
+            GUI.contentColor = active ? InkDark : CreamText;
+            GUI.Label(face, text, style);
             GUI.contentColor = old;
         }
 
@@ -1065,8 +1414,8 @@ namespace KartFamilia
         {
             // So desenho: quem le os dedos e PlayerInputReader.PollTouch
             // (multitoque de verdade; RepeatButton nao sustenta dois botoes).
-            DrawTouchButton(PlayerInputReader.TouchRectLeft(w, h), "◀", _big, PlayerInputReader.TouchLeft);
-            DrawTouchButton(PlayerInputReader.TouchRectRight(w, h), "▶", _big, PlayerInputReader.TouchRight);
+            DrawTouchButton(PlayerInputReader.TouchRectLeft(w, h), "◀", _touchArrow, PlayerInputReader.TouchLeft);
+            DrawTouchButton(PlayerInputReader.TouchRectRight(w, h), "▶", _touchArrow, PlayerInputReader.TouchRight);
             DrawTouchButton(PlayerInputReader.TouchRectBrake(w, h), "FREIO", _button, PlayerInputReader.TouchBrake);
             DrawTouchButton(PlayerInputReader.TouchRectGas(w, h), "ACELERA", _button, PlayerInputReader.TouchGas);
             DrawTouchButton(PlayerInputReader.TouchRectItem(w, h), "ITEM", _button, PlayerInputReader.TouchItem);
@@ -1075,24 +1424,32 @@ namespace KartFamilia
 
         void DrawResults(float w, float h)
         {
-            DrawSolid(new Rect(0f, 0f, w, h), new Color(0.03f, 0.10f, 0.16f, 0.45f));
-            float pw = Mathf.Min(640f, w - 40f);
-            float ph = Mathf.Min(580f, h - 36f);
-            float x = (w - pw) / 2f, y = (h - ph) / 2f;
-            DrawRound(new Rect(x, y + 6f, pw, ph), new Color(0f, 0.05f, 0.10f, 0.40f));
-            DrawRound(new Rect(x, y, pw, ph), TealDark);
-            DrawRound(new Rect(x, y, pw, 8f), Gold);
-            ShadowLabel(new Rect(x, y + 14f, pw, 56f), "Resultado", _title);
+            DrawSolid(new Rect(0f, 0f, w, h),
+                new Color(TealDark.r, TealDark.g, TealDark.b, 0.52f));
+            Vector4 s = PlayerInputReader.SafeInsets();
+            float pw = Mathf.Min(640f, w - 40f - s.x - s.z);
+            float ph = Mathf.Min(580f, h - 36f - s.y - s.w);
+            float x = (w - pw) / 2f + (s.x - s.z) * 0.5f;
+            float y = (h - ph) / 2f + (s.y - s.w) * 0.5f;
+            // Placa creme de podio: faixa dourada no topo, filete na
+            // cor do kart do jogador e linhas de papel pautado.
+            DrawPanel(new Rect(x, y, pw, ph), CreamCard);
+            DrawRound(new Rect(x, y, pw, 10f), Gold);
+            DrawSolid(new Rect(x, y + 6f, pw, 4f), Gold);
+            if (_player != null && _player.Def != null)
+                DrawSolid(new Rect(x + 28f, y + 106f, pw - 56f, 3f),
+                    _player.Def.KartColor);
+            GUI.Label(new Rect(x, y + 14f, pw, 56f), "Resultado", _titleInk);
             string praise = _player != null && _player.Position == 1
                 ? "Campeão da família!"
                 : _player != null && _player.Position <= 3
                     ? "Pódio! A família comemora"
                     : "Boa corrida! O quintal agradece";
-            GUI.Label(new Rect(x, y + 72f, pw, 30f), praise, _subtitle);
+            GUI.Label(new Rect(x, y + 72f, pw, 30f), praise, _subtitleInk);
 
             var standings = Standings();
-            float rowY = y + 114f;
-            float rowH = Mathf.Max(20f, Mathf.Min(42f, (ph - 114f - 96f) / GridSize));
+            float rowY = y + 118f;
+            float rowH = Mathf.Max(20f, Mathf.Min(42f, (ph - 118f - 96f) / GridSize));
             var medalColors = MedalColors; // estatico, idem
             for (int i = 0; i < standings.Count; i++)
             {
@@ -1100,19 +1457,25 @@ namespace KartFamilia
                 if (k == null) continue;
                 var row = new Rect(x + 28f, rowY + i * rowH, pw - 56f, rowH - 6f);
                 if (k.IsPlayer)
-                    DrawRound(row, new Color(1f, 0.80f, 0.22f, 0.30f));
+                {
+                    DrawRound(new Rect(row.x - 3f, row.y - 3f,
+                        row.width + 6f, row.height + 6f), Gold);
+                    DrawRound(row, new Color(Gold.r, Gold.g, Gold.b, 0.34f));
+                }
                 else if (i % 2 == 0)
-                    DrawRound(row, new Color(1f, 1f, 1f, 0.07f));
-                // Medalha (1o-3o) ou numero cinza, barra na cor do kart
+                    DrawRound(row, new Color(InkDark.r, InkDark.g,
+                        InkDark.b, 0.06f));
+                // Medalha (1o-3o) ou numero teal, barra na cor do kart
                 float d = Mathf.Min(34f, row.height - 4f);
                 var medal = new Rect(row.x + 8f, row.center.y - d * 0.5f, d, d);
-                DrawCircle(medal, i < 3 ? medalColors[i]
-                    : new Color(0.35f, 0.45f, 0.52f));
+                DrawCircle(new Rect(medal.x, medal.y + 2f, d, d), ShadowInk);
+                DrawCircle(medal, i < 3 ? medalColors[i] : TealMid);
                 Color old = GUI.contentColor;
-                GUI.contentColor = InkDark;
+                GUI.contentColor = i < 3 ? InkDark : CreamText;
                 GUI.Label(medal, (i + 1).ToString(), _badge);
                 GUI.contentColor = old;
-                DrawSolid(new Rect(row.x + 52f, row.y + 6f, 7f, row.height - 12f),
+                DrawRound(new Rect(row.x + 52f, row.y + 6f, 7f,
+                    Mathf.Max(0f, row.height - 12f)),
                     k.Def != null ? k.Def.KartColor : Color.gray);
                 GUI.Label(new Rect(row.x + 70f, row.y, row.width - 240f, row.height),
                     (k.Def != null ? k.Def.Name : "-")
@@ -1125,9 +1488,9 @@ namespace KartFamilia
             float btnY = y + ph - 78f;
             float btnW = (pw - 72f) * 0.5f;
             if (PillButton(new Rect(x + 28f, btnY, btnW, 56f),
-                "Correr de novo", GoGreen, Color.white, _button)) StartRace();
+                "Correr de novo", GoGreen, CreamText, _button)) StartRace();
             if (PillButton(new Rect(x + pw - 28f - btnW, btnY, btnW, 56f),
-                "Menu", new Color(0.16f, 0.38f, 0.46f, 0.95f), Color.white, _button))
+                "Menu", TealMid, CreamText, _button))
             {
                 GameAudio.PlayUiBack();
                 GameAudio.StopEngine();
@@ -1139,28 +1502,37 @@ namespace KartFamilia
 
         void DrawPause(float w, float h)
         {
-            DrawSolid(new Rect(0f, 0f, w, h), new Color(0.03f, 0.10f, 0.16f, 0.55f));
-            float pw = Mathf.Min(440f, w - 40f);
-            float ph = 430f;
-            float x = (w - pw) / 2f, y = (h - ph) / 2f;
-            DrawRound(new Rect(x, y + 6f, pw, ph), new Color(0f, 0.05f, 0.10f, 0.40f));
-            DrawRound(new Rect(x, y, pw, ph), TealDark);
-            DrawRound(new Rect(x, y, pw, 8f), Gold);
-            ShadowLabel(new Rect(x, y + 18f, pw, 58f), "Pausado", _title);
+            DrawSolid(new Rect(0f, 0f, w, h),
+                new Color(TealDark.r, TealDark.g, TealDark.b, 0.58f));
+            Vector4 s = PlayerInputReader.SafeInsets();
+            float pw = Mathf.Min(440f, w - 40f - s.x - s.z);
+            float ph = Mathf.Min(430f, h - 36f - s.y - s.w);
+            float x = (w - pw) / 2f + (s.x - s.z) * 0.5f;
+            float y = (h - ph) / 2f + (s.y - s.w) * 0.5f;
+            // Mesma placa creme do resultado: pausa e familia, nao erro.
+            DrawPanel(new Rect(x, y, pw, ph), CreamCard);
+            DrawRound(new Rect(x, y, pw, 10f), Gold);
+            DrawSolid(new Rect(x, y + 6f, pw, 4f), Gold);
+            GUI.Label(new Rect(x, y + 18f, pw, 58f), "Pausado", _titleInk);
             if (_player != null)
-                GUI.Label(new Rect(x, y + 80f, pw, 30f),
+            {
+                if (_player.Def != null)
+                    DrawRound(new Rect(x + pw * 0.5f - 70f, y + 76f, 140f, 5f),
+                        _player.Def.KartColor);
+                GUI.Label(new Rect(x, y + 86f, pw, 30f),
                     (_player.Def != null ? _player.Def.Name : "-")
                     + " · " + _player.Position + "º de " + GridSize
                     + " · Volta " + Mathf.Min(_player.Lap, TotalLaps) + "/" + TotalLaps
-                    + " · " + ((int)_difficulty) + "cc", _subtitle);
+                    + " · " + ((int)_difficulty) + "cc", _subtitleInk);
+            }
             float bw = pw - 72f;
             if (PillButton(new Rect(x + 36f, y + 132f, bw, 58f),
-                "Continuar", GoGreen, Color.white, _button))
+                "Continuar", GoGreen, CreamText, _button))
             {
                 SetPaused(false);
             }
             if (PillButton(new Rect(x + 36f, y + 206f, bw, 58f),
-                "Menu", new Color(0.16f, 0.38f, 0.46f, 0.95f), Color.white, _button))
+                "Menu", TealMid, CreamText, _button))
             {
                 SetPaused(false);
                 GameAudio.PlayUiBack();
@@ -1171,10 +1543,13 @@ namespace KartFamilia
             }
             if (PillButton(new Rect(x + 36f, y + 280f, bw, 58f),
                 GameAudio.Muted ? "Som: desligado" : "Som: ligado",
-                new Color(0.16f, 0.38f, 0.46f, 0.95f), Color.white, _button))
+                BarTrack, InkDark, _button))
                 GameAudio.ToggleMuted();
+            Color old = GUI.contentColor;
+            GUI.contentColor = TealInk;
             GUI.Label(new Rect(x, y + ph - 44f, pw, 28f),
                 "Esc / P / botão II para continuar", _smallCenter);
+            GUI.contentColor = old;
         }
 
         static string FormatTime(float t)
