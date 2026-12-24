@@ -21,6 +21,14 @@ namespace KartFamilia
     /// (o Unity reamostra para a saida do aparelho). Volumes sao modestos de
     /// proposito; a musica fica abaixo dos efeitos e abaixa (ducking) sozinha
     /// durante os jingles.
+    ///
+    /// Orcamento de mixagem (medido nas amostras sintetizadas, volumes
+    /// padrao): cada clipe tem pico &lt;= 0,92, mas a SOMA das fontes e que
+    /// clipa, entao ha um teto mestre de efeitos (SfxMaster) e a musica de
+    /// corrida toca mais baixa que a do menu (onde nao ha motor). Cenario
+    /// tipico de pico alinhado (musica + motor cheio + derrapagem + miado
+    /// do item) fica ~0,80 e o pior caso plausivel (batida + giro +
+    /// musica + motor) ~0,94, abaixo de 1,0 sem precisar de limitador.
     /// </summary>
     public class GameAudio : MonoBehaviour
     {
@@ -30,6 +38,9 @@ namespace KartFamilia
 
         const int Rate = 22050;               // Hz, mono, todos os clipes
         const int VoiceCount = 14;            // fontes de efeitos (pool)
+        const float SfxMaster = 0.80f;        // teto mestre: margem p/ somas
+        const float MusicBaseMenu = 0.34f;    // menu: sem motor, pode soar
+        const float MusicBaseRace = 0.28f;    // corrida: divide com motor/SFX
         const string PrefMuted = "KartFamilia.Audio.Muted";
         const string PrefSfx = "KartFamilia.Audio.SfxVolume";
         const string PrefMusic = "KartFamilia.Audio.MusicVolume";
@@ -43,7 +54,7 @@ namespace KartFamilia
             ItemAzul, ItemPlanta, PlantaSlip, SacheLaunch, SacheHit,
             MaoDoAmor, Miado, Cochilo, CochiloHit,
             Collision, MiniTurbo, WrongWay, PositionGain, PositionLose,
-            MeowShort, MeowMaoMao, SpinOut, ShrinkDown, SleepSnore,
+            MeowShort, MeowMaoMao, MimitaGrowl, SpinOut, ShrinkDown, SleepSnore,
             EngineLoop, DriftLoop, OffroadLoop, ShimmerLoop,
             MusicMenu, MusicRace,
             Count
@@ -51,6 +62,7 @@ namespace KartFamilia
 
         static GameAudio _instance;
         static bool _quitting;
+        static bool _createFailed; // nao tentar recriar a cada frame se falhar
 
         AudioClip[] _clips;
         AudioSource[] _voices;
@@ -64,8 +76,10 @@ namespace KartFamilia
         // Musica: volume alvo x atual (fade), ducking de jingle, volta final.
         float _musicLevel;          // 0..1, segue _musicTarget
         float _musicTarget;
+        float _musicBase = MusicBaseMenu;
         bool _musicStopping;
         float _duckUntil;           // Time.unscaledTime
+        float _duckLevel = 1f;      // suavizado: degrau seco clicaria
         bool _finalLapMusic;
 
         // Motor/derrapagem/fora-de-pista: alvos definidos por UpdateEngine.
@@ -75,6 +89,7 @@ namespace KartFamilia
         float _driftLevel, _driftLevelTarget;
         float _offroadLevel, _offroadLevelTarget;
         bool _shimmerOn;
+        float _shimmerLevel;        // 0..1, fade de entrada/saida do brilho
 
         bool _paused;
 
@@ -102,17 +117,24 @@ namespace KartFamilia
         static GameAudio Ensure()
         {
             if (_instance != null) return _instance;
-            if (_quitting) return null;
+            if (_quitting || _createFailed) return null;
             try
             {
                 var go = new GameObject("KartFamiliaAudio");
                 UnityEngine.Object.DontDestroyOnLoad(go);
-                _instance = go.AddComponent<GameAudio>();
+                // O Awake roda dentro do AddComponent e registra _instance
+                // (ou destroi este objeto se ja houver outro). Nao atribuir
+                // por cima: senao _instance apontaria para o duplicado morto.
+                go.AddComponent<GameAudio>();
+                if (_instance == null) _createFailed = true;
             }
             catch (Exception e)
             {
+                // Trava a retentativa: UpdateEngine chama Ensure todo frame
+                // e recriar GameObject em loop seria pior que ficar sem som.
                 Debug.LogWarning("[GameAudio] nao foi possivel criar o audio: " + e.Message);
                 _instance = null;
+                _createFailed = true;
             }
             return _instance;
         }
@@ -125,6 +147,10 @@ namespace KartFamilia
                 return;
             }
             _instance = this;
+            // Anti-spam comecando "no passado": sem isto, um efeito com
+            // intervalo minimo de 0,8 s chamado nos primeiros 0,8 s do app
+            // seria engolido (unscaledTime comeca perto de zero).
+            for (int i = 0; i < _lastPlayedAt.Length; i++) _lastPlayedAt[i] = -100f;
             try
             {
                 _muted = PlayerPrefs.GetInt(PrefMuted, 0) != 0;
@@ -173,7 +199,10 @@ namespace KartFamilia
             var src = go.AddComponent<AudioSource>();
             src.playOnAwake = false;
             src.loop = loop;
-            src.volume = 0f;
+            // Loops nascem mudos e sobem no fade; vozes de efeito precisam
+            // de volume 1, senao o PlayOneShot (que escala o volume da
+            // fonte) sai silencioso.
+            src.volume = loop ? 0f : 1f;
             src.spatialBlend = 0f;   // tudo 2D: som de familia no sofa
             src.dopplerLevel = 0f;
             src.priority = priority; // menor = mais importante
@@ -187,7 +216,17 @@ namespace KartFamilia
 
         void OnDestroy()
         {
-            if (_instance == this) _instance = null;
+            if (_instance != this) return;
+            _instance = null;
+            _ready = false;
+            // Clipe criado por codigo nao morre com o GameObject: sem isto,
+            // cada recriacao do sistema vazaria ~4,4 MB de amostras.
+            if (_clips != null)
+            {
+                for (int i = 0; i < _clips.Length; i++)
+                    if (_clips[i] != null) UnityEngine.Object.Destroy(_clips[i]);
+                _clips = null;
+            }
         }
 
         // ---------------------------------------------------------------
@@ -255,8 +294,11 @@ namespace KartFamilia
         public static void SetPaused(bool paused)
         {
             GameAudio a = Ensure();
-            if (a == null || !a._ready || a._paused == paused) return;
+            if (a == null || a._paused == paused) return;
+            // Registra mesmo sem _ready: o estado precisa sobreviver para
+            // StartMusic/StartEngine respeitarem a pausa depois.
             a._paused = paused;
+            if (!a._ready) return;
             try
             {
                 if (paused)
@@ -266,12 +308,15 @@ namespace KartFamilia
                 }
                 else
                 {
-                    if (a._musicTarget > 0f) a._music.UnPause();
-                    if (a._engineRunning)
+                    // Inclui quem estava em fade-out quando pausou: sem o
+                    // UnPause a fonte ficaria pausada para sempre (o fade
+                    // congelado no Update nunca chegaria ao Stop).
+                    if (a._musicTarget > 0f || a._musicLevel > 0.001f) a._music.UnPause();
+                    if (a._engineRunning || a._engineLevel > 0.002f)
                     {
                         a._engine.UnPause(); a._drift.UnPause(); a._offroad.UnPause();
                     }
-                    if (a._shimmerOn) a._shimmer.UnPause();
+                    if (a._shimmerOn || a._shimmerLevel > 0.001f) a._shimmer.UnPause();
                 }
             }
             catch { /* nunca travar o jogo por audio */ }
@@ -286,6 +331,12 @@ namespace KartFamilia
             GameAudio a = Ensure();
             if (a == null || !a._ready) return;
             a._engineRunning = true;
+            // Alvos de marcha lenta: sem isto, religar o motor herdaria o
+            // nivel/tom do fim da corrida anterior ate o proximo UpdateEngine.
+            a._enginePitchTarget = 0.72f;
+            a._engineLevelTarget = 0.09f;
+            a._driftLevelTarget = 0f;
+            a._offroadLevelTarget = 0f;
             try
             {
                 if (!a._engine.isPlaying) a._engine.Play();
@@ -294,6 +345,12 @@ namespace KartFamilia
                 if (a._paused)
                 {
                     a._engine.Pause(); a._drift.Pause(); a._offroad.Pause();
+                }
+                else
+                {
+                    // Fonte pausada de um ciclo anterior nao volta so com
+                    // Play em todas as plataformas; UnPause e no-op se ja toca.
+                    a._engine.UnPause(); a._drift.UnPause(); a._offroad.UnPause();
                 }
             }
             catch { }
@@ -324,14 +381,18 @@ namespace KartFamilia
         {
             GameAudio a = Ensure();
             if (a == null || !a._ready) return;
-            if (!a._engineRunning) StartEngine();
+            if (!a._engineRunning) return; // quem liga e StartEngine (largada)
             float s = Mathf.Clamp01(speed01);
             // Tom de brinquedo: sobe com a velocidade, sem ficar estridente.
             a._enginePitchTarget = 0.72f + s * 1.05f + (boosting ? 0.16f : 0f)
                 + (drifting ? 0.05f : 0f);
-            a._engineLevelTarget = 0.10f + s * 0.16f;
-            a._driftLevelTarget = drifting && s > 0.25f ? 0.10f + s * 0.05f : 0f;
-            a._offroadLevelTarget = offroad && s > 0.08f ? 0.05f + s * 0.10f : 0f;
+            // Niveis medidos: motor cheio RMS ~0,069 na saida (antes 0,081,
+            // 4,6 dB acima da musica); derrapagem mais baixa porque o chiado
+            // agudo ja se impoe; fora-de-pista sobe um pouco (era ~0,014 RMS,
+            // praticamente inaudivel sob o motor).
+            a._engineLevelTarget = 0.09f + s * 0.13f;
+            a._driftLevelTarget = drifting && s > 0.25f ? 0.085f + s * 0.04f : 0f;
+            a._offroadLevelTarget = offroad && s > 0.08f ? 0.07f + s * 0.11f : 0f;
         }
 
         /// <summary>Brilho sonoro enquanto a mao do amor protege o jogador.</summary>
@@ -343,20 +404,31 @@ namespace KartFamilia
 
         void SetShimmer(bool on)
         {
-            if (!_ready || _shimmerOn == on) return;
+            if (!_ready) return;
+            // Brilho e coisa de corrida: quem chama todo frame continua
+            // chamando na tela de resultados, e sem esta trava ele religaria
+            // depois do StopEngine da chegada.
+            if (on && !_engineRunning) on = false;
+            if (_shimmerOn == on) return;
             _shimmerOn = on;
             try
             {
                 if (on)
                 {
-                    _shimmer.volume = 0.10f * _sfxVolume;
+                    // Nasce mudo e sobe no fade do Update (antes entrava seco
+                    // em 0,10 e saia com Stop seco: clique nas duas pontas).
+                    if (_shimmerLevel <= 0.001f) _shimmer.volume = 0f;
                     if (!_shimmer.isPlaying) _shimmer.Play();
-                    if (_paused) _shimmer.Pause();
+                    if (_paused) _shimmer.Pause(); else _shimmer.UnPause();
                 }
-                else
+                else if (_paused)
                 {
+                    // Pausado nao tem fade (Update congelado) nem clique:
+                    // a fonte ja esta silenciosa, pode parar direto.
                     _shimmer.Stop();
+                    _shimmerLevel = 0f;
                 }
+                // Ligado->desligado sem pausa: o Update abaixa e para.
             }
             catch { }
         }
@@ -368,7 +440,7 @@ namespace KartFamilia
         public static void StartMenuMusic()
         {
             GameAudio a = Ensure();
-            if (a != null) a.StartMusic(Sfx.MusicMenu);
+            if (a != null) a.StartMusic(Sfx.MusicMenu, MusicBaseMenu);
         }
 
         public static void StartRaceMusic()
@@ -376,7 +448,7 @@ namespace KartFamilia
             GameAudio a = Ensure();
             if (a == null) return;
             a._finalLapMusic = false;
-            a.StartMusic(Sfx.MusicRace);
+            a.StartMusic(Sfx.MusicRace, MusicBaseRace);
         }
 
         public static void StopMusic()
@@ -397,23 +469,30 @@ namespace KartFamilia
             if (a != null) a._finalLapMusic = finalLap;
         }
 
-        void StartMusic(Sfx id)
+        void StartMusic(Sfx id, float baseLevel)
         {
             if (!_ready) return;
+            _musicBase = baseLevel;
             try
             {
                 AudioClip clip = _clips[(int)id];
                 if (_music.clip != clip)
                 {
+                    // Stop + volume zero ANTES do Play: trocar o clipe com a
+                    // fonte ainda no volume da musica anterior vazava um
+                    // frame do tema novo em volume cheio antes do fade-in.
+                    // O Stop tambem limpa um Pause esquecido de ciclo anterior.
+                    _music.Stop();
                     _music.clip = clip;
                     _musicLevel = 0f;
+                    _music.volume = 0f;
                     _music.Play();
                 }
                 else if (!_music.isPlaying)
                 {
                     _music.Play();
                 }
-                if (_paused) _music.Pause();
+                if (_paused) _music.Pause(); else _music.UnPause();
                 _musicTarget = 1f;
                 _musicStopping = false;
             }
@@ -440,10 +519,21 @@ namespace KartFamilia
             _lastPlayedAt[(int)id] = now;
             try
             {
-                AudioSource voice = _voices[_nextVoice];
-                _nextVoice = (_nextVoice + 1) % _voices.Length;
+                // Prefere voz ociosa: PlayOneShot empilha na mesma fonte e o
+                // pitch e da fonte, entao reusar uma voz tocando entortaria
+                // o som anterior (jingle longo + batida com pitch variado).
+                // Se todas estiverem ocupadas, cai no rodizio de sempre.
+                int chosen = _nextVoice;
+                for (int i = 0; i < _voices.Length; i++)
+                {
+                    int idx = (_nextVoice + i) % _voices.Length;
+                    if (!_voices[idx].isPlaying) { chosen = idx; break; }
+                }
+                _nextVoice = (chosen + 1) % _voices.Length;
+                AudioSource voice = _voices[chosen];
                 voice.pitch = Mathf.Clamp(pitch, 0.5f, 2f);
-                voice.PlayOneShot(clip, Mathf.Clamp01(volume) * _sfxVolume);
+                voice.PlayOneShot(clip,
+                    Mathf.Clamp01(volume) * _sfxVolume * SfxMaster);
             }
             catch { }
         }
@@ -467,7 +557,7 @@ namespace KartFamilia
         // ---------------------------------------------------------------
 
         // --- Menu / UI ---
-        public static void PlayUiMove() { PlayStatic(Sfx.UiMove, 0.55f, 1f, 0.03f); }
+        public static void PlayUiMove() { PlayStatic(Sfx.UiMove, 0.70f, 1f, 0.03f); }
         public static void PlayUiConfirm() { PlayStatic(Sfx.UiConfirm, 0.7f, 1f, 0.03f); }
         public static void PlayUiBack() { PlayStatic(Sfx.UiBack, 0.6f, 1f, 0.03f); }
         public static void PlayPause() { PlayStatic(Sfx.PauseBlip, 0.6f, 1f, 0.05f); }
@@ -581,7 +671,9 @@ namespace KartFamilia
                     a.DuckMusic(0.8f);
                     a.Play(Sfx.MaoDoAmor, v, 1f, 0.05f);
                     break;
-                case ItemKind.Miado: a.Play(Sfx.Miado, v, 1f, 0.1f); break;
+                // Miado tem RMS altissimo (crista ~2,8): sem o corte ele
+                // sozinho passava de 0,21 RMS na saida e abafava tudo.
+                case ItemKind.Miado: a.Play(Sfx.Miado, v * 0.72f, 1f, 0.1f); break;
                 case ItemKind.Cochilo: a.Play(Sfx.Cochilo, v, 1f, 0.05f); break;
             }
         }
@@ -612,7 +704,7 @@ namespace KartFamilia
             if (a == null) return;
             float s = Mathf.Clamp01(strength01);
             if (s < 0.04f) return; // encostadinha nao faz barulho
-            float v = (0.35f + s * 0.65f) * (involvesPlayer ? 1f : 0.4f);
+            float v = (0.30f + s * 0.55f) * (involvesPlayer ? 1f : 0.4f);
             a.Play(Sfx.Collision, v, a.PitchWobble(0.08f), 0.09f);
         }
 
@@ -633,7 +725,7 @@ namespace KartFamilia
 
         public static void PlaySpinOut(bool isPlayer)
         {
-            PlayStatic(Sfx.SpinOut, isPlayer ? 0.85f : 0.4f, 1f, 0.1f);
+            PlayStatic(Sfx.SpinOut, isPlayer ? 0.75f : 0.38f, 1f, 0.1f);
         }
 
         public static void PlayShrink(bool isPlayer)
@@ -648,13 +740,28 @@ namespace KartFamilia
         public static void PlayMeow()
         {
             GameAudio a = Ensure();
-            if (a != null) a.Play(Sfx.MeowShort, 0.8f, a.PitchWobble(0.05f), 0.5f);
+            if (a != null) a.Play(Sfx.MeowShort, 0.62f, a.PitchWobble(0.05f), 0.5f);
         }
 
         /// <summary>O "mao, mao mao" do Guri: tres miadinhos seguidos.</summary>
         public static void PlayGuriMaoMao()
         {
-            PlayStatic(Sfx.MeowMaoMao, 0.85f, 1f, 0.8f);
+            PlayStatic(Sfx.MeowMaoMao, 0.66f, 1f, 0.8f);
+        }
+
+        /// <summary>
+        /// Rosnado da Mimita ao ser ultrapassada (o miado de tunel
+        /// "meeeeeeeeee" e da futura Rota do Sol, nao desta pista).
+        /// Clipe medido: pico ~0,47, RMS ~0,20; no volume abaixo sai
+        /// pico ~0,22 na saida, um tiquinho abaixo do miado curto e
+        /// dentro do orcamento de mixagem. Cooldown maior que o clipe
+        /// (0,78 s): lado a lado trocando de posicao nao vira rosnado
+        /// continuo. Quem chama decide a distancia (KartVisual, 30 m).
+        /// </summary>
+        public static void PlayMimitaGrowl()
+        {
+            GameAudio a = Ensure();
+            if (a != null) a.Play(Sfx.MimitaGrowl, 0.66f, a.PitchWobble(0.04f), 1.4f);
         }
 
         // ---------------------------------------------------------------
@@ -671,9 +778,15 @@ namespace KartFamilia
                 // Musica: fade + ducking + semitom da ultima volta.
                 float musicGoal = _musicTarget;
                 _musicLevel = Mathf.MoveTowards(_musicLevel, musicGoal, dt * 0.8f);
-                float duck = Time.unscaledTime < _duckUntil ? 0.45f : 1f;
-                float musicBase = 0.34f * _musicVolume * (_finalLapMusic ? 1.15f : 1f);
-                _music.volume = _musicLevel * musicBase * duck;
+                // Ducking suavizado (ataque rapido, volta lenta): o degrau
+                // seco 1 -> 0,45 -> 1 clicava e soava como falha.
+                float duckGoal = Time.unscaledTime < _duckUntil ? 0.45f : 1f;
+                float duckRate = duckGoal < _duckLevel ? 14f : 3.5f;
+                _duckLevel = Mathf.Lerp(_duckLevel, duckGoal,
+                    1f - Mathf.Exp(-duckRate * dt));
+                float musicBase = _musicBase * _musicVolume
+                    * (_finalLapMusic ? 1.12f : 1f);
+                _music.volume = _musicLevel * musicBase * _duckLevel;
                 float pitchGoal = _finalLapMusic ? 1.0595f : 1f;
                 _music.pitch = Mathf.Lerp(_music.pitch, pitchGoal, 1f - Mathf.Exp(-3f * dt));
                 if (_musicStopping && _musicLevel <= 0.001f)
@@ -692,10 +805,22 @@ namespace KartFamilia
                 _drift.volume = _driftLevel * _sfxVolume;
                 _offroadLevel = Mathf.Lerp(_offroadLevel, _offroadLevelTarget, k);
                 _offroad.volume = _offroadLevel * _sfxVolume;
-                if (!_engineRunning && _engineLevel < 0.002f && _engine.isPlaying)
+                if (!_engineRunning && _engineLevel < 0.002f
+                    && _driftLevel < 0.002f && _offroadLevel < 0.002f
+                    && _engine.isPlaying)
                 {
                     _engine.Stop(); _drift.Stop(); _offroad.Stop();
                 }
+
+                // Brilho da mao do amor: fade de ~0,25 s nas duas pontas.
+                // Nivel 0,17 (antes 0,10 seco): RMS na saida ~0,014, audivel
+                // sob a musica sem competir com ela.
+                _shimmerLevel = Mathf.MoveTowards(_shimmerLevel,
+                    _shimmerOn ? 1f : 0f, dt * 4f);
+                if (_shimmerLevel > 0.001f || _shimmerOn)
+                    _shimmer.volume = _shimmerLevel * 0.17f * _sfxVolume;
+                else if (_shimmer.isPlaying)
+                    _shimmer.Stop();
 
                 // Roleta: ticks cada vez mais rapidos e agudos, ding no fim.
                 if (_rouletteLeft > 0f)
@@ -709,7 +834,7 @@ namespace KartFamilia
                     else if (_rouletteNextTick <= 0f)
                     {
                         float progress = 1f - _rouletteLeft / _rouletteTotal;
-                        Play(Sfx.RouletteTick, 0.45f, 0.9f + progress * 0.5f, 0f);
+                        Play(Sfx.RouletteTick, 0.55f, 0.9f + progress * 0.5f, 0f);
                         _rouletteNextTick = Mathf.Lerp(0.13f, 0.055f, progress);
                     }
                 }
@@ -763,6 +888,15 @@ namespace KartFamilia
                 }
             }
 
+            // Envelope suave (smoothstep): ataque/release lineares tem
+            // derivada descontinua nas pontas, o que vira clique baixinho
+            // em sons agudos ou repetidos (ticks, bipes).
+            static float Smooth01(float x)
+            {
+                x = Mathf.Clamp01(x);
+                return x * x * (3f - 2f * x);
+            }
+
             static float WaveValue(Wave wave, float phase) // phase em ciclos
             {
                 float s = Mathf.Sin(phase * 6.2831853f);
@@ -796,20 +930,27 @@ namespace KartFamilia
                 int count = Mathf.Max(1, Mathf.RoundToInt(duration * Rate));
                 float phase = 0f;
                 float ratio = freqEnd > 0f && freqStart > 0f ? freqEnd / freqStart : 1f;
+                // Glide exponencial por multiplicacao incremental: mesmo
+                // resultado do Pow por amostra, sem pagar Pow em cada uma
+                // (a sintese inteira roda no Awake, no caminho do boot).
+                float freq = freqStart;
+                float freqStep = ratio != 1f ? Mathf.Pow(ratio, 1f / count) : 1f;
                 for (int i = 0; i < count; i++)
                 {
                     float t = i / (float)Rate;
-                    float u = i / (float)count;
-                    float freq = freqStart * Mathf.Pow(ratio, u);
-                    phase += freq / Rate;
-                    float env = attack > 0f ? Mathf.Clamp01(t / attack) : 1f;
+                    float env = attack > 0f ? Smooth01(t / attack) : 1f;
                     if (decay > 0f) env *= Mathf.Exp(-decay * t);
                     if (!_wrap || decay > 0f)
                     {
                         float release = (duration - t) / 0.012f;
-                        if (release < 1f) env *= Mathf.Max(0f, release);
+                        if (release < 1f) env *= Smooth01(release);
                     }
+                    // Amostra na fase atual, depois avanca: tom sustentado
+                    // com ciclos inteiros no buffer fecha o loop exato
+                    // (antes a fase pre-avancada pulava a amostra do zero).
                     Add(first + i, WaveValue(wave, phase) * amplitude * env);
+                    phase += freq / Rate;
+                    freq *= freqStep;
                 }
             }
 
@@ -843,10 +984,10 @@ namespace KartFamilia
                         slow += 0.02f * (low - slow);
                         value = (low - slow) * 1.6f;
                     }
-                    float env = attack > 0f ? Mathf.Clamp01(t / attack) : 1f;
+                    float env = attack > 0f ? Smooth01(t / attack) : 1f;
                     if (decay > 0f) env *= Mathf.Exp(-decay * t);
                     float release = (duration - t) / 0.015f;
-                    if (release < 1f) env *= Mathf.Max(0f, release);
+                    if (release < 1f) env *= Smooth01(release);
                     Add(first + i, value * amplitude * env);
                 }
             }
@@ -873,7 +1014,6 @@ namespace KartFamilia
                     else contour = Mathf.Lerp(1.02f, 0.60f, (u - 0.55f) / 0.45f);
                     float vibrato = 1f + 0.012f * Mathf.Sin(t * 34.5f) * Mathf.Clamp01(u * 3f);
                     float freq = baseFreq * contour * vibrato;
-                    phase += freq / Rate;
 
                     float formant1 = Mathf.Lerp(950f, 620f, u);
                     float formant2 = Mathf.Lerp(1900f, 1350f, u);
@@ -886,10 +1026,53 @@ namespace KartFamilia
                         float weight = (Mathf.Exp(-d1 * d1) + 0.55f * Mathf.Exp(-d2 * d2) + 0.25f) / k;
                         value += weight * Mathf.Sin(phase * k * 6.2831853f);
                     }
-                    float env = Mathf.Clamp01(t / 0.045f);
+                    float env = Smooth01(t / 0.045f);
                     float release = (duration - t) / (duration * 0.35f);
-                    if (release < 1f) env *= Mathf.Max(0f, release);
+                    if (release < 1f) env *= Smooth01(release);
                     Add(first + i, value * amplitude * 0.42f * env);
+                    phase += freq / Rate;
+                }
+            }
+
+            /// <summary>
+            /// Rosnado de gato: fundamental grave (~120 Hz) caindo de leve,
+            /// harmonicos com formante em ~620 Hz (e neles que o rosnado
+            /// aparece no alto-falante do celular, que quase nao reproduz
+            /// o fundamental), saturacao suave para aspereza, um sopro de
+            /// ruido grave junto e o flutter de ~27 Hz que faz o "rrr".
+            /// </summary>
+            public void Growl(float start, float duration, float amplitude, float baseFreq)
+            {
+                int first = Mathf.RoundToInt(start * Rate);
+                int count = Mathf.Max(1, Mathf.RoundToInt(duration * Rate));
+                float phase = 0f;
+                float low = 0f;
+                for (int i = 0; i < count; i++)
+                {
+                    float t = i / (float)Rate;
+                    float u = i / (float)count;
+                    float freq = baseFreq * (1.10f - 0.24f * u);
+                    // Flutter aprofunda no meio e afrouxa no fim.
+                    float depth = 0.30f + 0.25f * Mathf.Sin(Mathf.PI * Mathf.Min(1f, u * 1.15f));
+                    float pulse = 0.5f + 0.5f * Mathf.Sin(t * 27f * 6.2831853f - 1.5707963f);
+                    float am = 1f - depth + depth * Mathf.Pow(pulse, 1.5f);
+                    float value = 0f;
+                    for (int k = 1; k <= 8; k++)
+                    {
+                        float d = (freq * k - 620f) / 480f;
+                        float weight = (0.35f + Mathf.Exp(-d * d)) / Mathf.Pow(k, 0.85f);
+                        if (k % 2 == 1) weight *= 1.15f; // impares: timbre mais bravo
+                        value += weight * Mathf.Sin(phase * k * 6.2831853f);
+                    }
+                    float x = 1.5f * value * am;
+                    value = x * (27f + x * x) / (27f + 9f * x * x); // tanh aproximado
+                    low += 0.16f * (NextNoise() - low);
+                    value += low * 0.55f * am;
+                    float env = Smooth01(t / 0.06f);
+                    float release = (duration - t) / (duration * 0.32f);
+                    if (release < 1f) env *= Smooth01(release);
+                    Add(first + i, value * amplitude * 0.45f * env);
+                    phase += freq / Rate;
                 }
             }
 
@@ -900,7 +1083,12 @@ namespace KartFamilia
             /// </summary>
             public void EngineHarmonics(float fundamental)
             {
-                float[] amps = new float[] { 0.52f, 0.30f, 0.16f, 0.08f, 0.045f };
+                // 69% da energia fica abaixo de 100 Hz (fundamental de
+                // 60 Hz x pitch 0,72 parado = 43 Hz, inaudivel no alto-
+                // falante do celular); os harmonicos 6/7 baixinhos dao
+                // presenca na marcha lenta sem deixar o motor estridente.
+                float[] amps = new float[]
+                    { 0.52f, 0.30f, 0.16f, 0.08f, 0.045f, 0.025f, 0.014f };
                 for (int i = 0; i < _buf.Length; i++)
                 {
                     float t = i / (float)Rate;
@@ -913,23 +1101,49 @@ namespace KartFamilia
             }
 
             /// <summary>
-            /// Cruza o fim do buffer com o inicio (loops de ruido sem clique).
+            /// Ruido filtrado perfeitamente periodico, preenchendo o buffer
+            /// inteiro: o filtro de um polo roda em anel (o estado do fim
+            /// alimenta o inicio, repetindo a mesma sequencia branca ate
+            /// assentar). O passo da emenda vira um passo comum do filtro.
+            /// Substitui o crossfade antigo, que igualava inicio e fim do
+            /// buffer: o segmento se repetia duas vezes por loop e a emenda
+            /// do fora-de-pista saltava 0,042 (2x o passo tipico de 0,020).
             /// </summary>
-            public void LoopCrossfade(float seconds)
+            public void NoiseLoop(float amplitude, float coeff, bool highPass)
             {
-                int n = Mathf.Min(_buf.Length / 2, Mathf.RoundToInt(seconds * Rate));
-                for (int i = 0; i < n; i++)
+                uint seed = _rng;
+                float low = 0f, slow = 0f;
+                // 3 voltas bastam: a constante de tempo mais longa aqui
+                // (coeff 0,02 do passa-altas) e de ~50 amostras.
+                for (int pass = 0; pass < 3; pass++)
                 {
-                    float w = i / (float)n;
-                    int tail = _buf.Length - n + i;
-                    float mixed = _buf[tail] * (1f - w) + _buf[i] * w;
-                    _buf[tail] = mixed;
-                    _buf[i] = mixed;
+                    _rng = seed; // mesma sequencia branca em cada volta
+                    for (int i = 0; i < _buf.Length; i++)
+                    {
+                        low += coeff * (NextNoise() - low);
+                        float value = low;
+                        if (highPass)
+                        {
+                            slow += 0.02f * (low - slow);
+                            value = (low - slow) * 1.6f;
+                        }
+                        if (pass == 2) _buf[i] += value * amplitude;
+                    }
                 }
             }
 
             public AudioClip Build(string name)
             {
+                // Loop nao pode ter DC: media diferente de zero vira baque
+                // a cada volta e desloca o cone do alto-falante o tempo todo.
+                if (_wrap)
+                {
+                    double mean = 0;
+                    for (int i = 0; i < _buf.Length; i++) mean += _buf[i];
+                    float dc = (float)(mean / _buf.Length);
+                    if (dc != 0f)
+                        for (int i = 0; i < _buf.Length; i++) _buf[i] -= dc;
+                }
                 // Normaliza so se passar do teto (preserva a dinamica pensada)
                 // e aplica micro-fades nas bordas dos clipes que nao sao loop.
                 float peak = 0f;
@@ -1195,6 +1409,12 @@ namespace KartFamilia
             s.Meow(0.64f, 0.36f, 0.78f, 740f);
             clips[(int)Sfx.MeowMaoMao] = s.Build("MeowMaoMao");
 
+            // Rosnado da Mimita ao ser ultrapassada: grave e raspado,
+            // sem frase (rosnado e som, nao fala).
+            s = new Synth(0.85f, false, 63);
+            s.Growl(0f, 0.78f, 0.85f, 120f);
+            clips[(int)Sfx.MimitaGrowl] = s.Build("MimitaGrowl");
+
             // --- Loops de motor/superficie/brilho ---
             clips[(int)Sfx.EngineLoop] = BuildEngineLoop();
             clips[(int)Sfx.DriftLoop] = BuildDriftLoop();
@@ -1224,21 +1444,26 @@ namespace KartFamilia
         static AudioClip BuildDriftLoop()
         {
             var s = new Synth(0.7f, true, 72);
-            // Chiado de pneu: ruido agudo + assobio discreto ondulando.
-            s.Noise(0f, 0.7f, 0.55f, 0.85f, 0.85f, true, 0f, 0f);
-            s.Tone(0f, 0.7f, 1350f, Wave.Sine, 0.05f, 0f);
-            s.Tone(0f, 0.7f, 1980f, Wave.Sine, 0.03f, 0f);
-            s.LoopCrossfade(0.12f);
+            // Chiado de pneu: ruido agudo + assobio discreto. O coeff antigo
+            // (0,85) era quase ruido branco em volume cheio: RMS -8 dBFS,
+            // 37% da energia acima de 6 kHz, centroide em 4,9 kHz -- o som
+            // mais aspero do jogo. Com 0,45/0,45: RMS ~-13 dBFS, 16% acima
+            // de 6 kHz, centroide ~3 kHz; continua chiado, sem furar o ouvido.
+            // Tons com ciclos inteiros em 0,7 s (945 e 1386): loop exato.
+            s.NoiseLoop(0.45f, 0.45f, true);
+            s.Tone(0f, 0.7f, 1350f, 0f, Wave.Sine, 0.05f, 0f, 0f); // sem ataque: loop exato
+            s.Tone(0f, 0.7f, 1980f, 0f, Wave.Sine, 0.03f, 0f, 0f);
             return s.Build("DriftLoop");
         }
 
         static AudioClip BuildOffroadLoop()
         {
             var s = new Synth(0.6f, true, 73);
-            // Ronco de grama/terra: ruido bem grave e "fofo".
-            s.Noise(0f, 0.6f, 0.85f, 0.045f, 0.045f, false, 0f, 0f);
-            s.Tone(0f, 0.6f, 50f, Wave.Sine, 0.12f, 0f);
-            s.LoopCrossfade(0.15f);
+            // Ronco de grama/terra: ruido grave e "fofo". Coeff 0,045 -> 0,09
+            // e tom 50 -> 60 Hz (36 ciclos em 0,6 s, loop exato) tiram a
+            // energia do sub inaudivel no celular para uma textura audivel.
+            s.NoiseLoop(0.80f, 0.09f, false);
+            s.Tone(0f, 0.6f, 60f, 0f, Wave.Sine, 0.12f, 0f, 0f); // sem ataque: loop exato
             return s.Build("OffroadLoop");
         }
 

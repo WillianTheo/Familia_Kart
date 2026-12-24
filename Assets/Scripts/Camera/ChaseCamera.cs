@@ -32,6 +32,11 @@ namespace KartFamilia
             _lookSmooth = LookPoint();
             _lookInit = true;
             transform.LookAt(_lookSmooth);
+            // Rolagem bem leve contra a curva: sensacao de brinquedo
+            // inclinando, sem enjoar (max ~1.6 grau)
+            float speedK = Mathf.Clamp01(Mathf.Abs(Target.Speed) / 28f);
+            float roll = -Target.SteerInput * speedK * 1.6f;
+            transform.Rotate(0f, 0f, roll, Space.Self);
         }
 
         Vector3 DesiredPosition()
@@ -40,13 +45,21 @@ namespace KartFamilia
             Vector3 back = new Vector3(-Mathf.Sin(r), 0f, -Mathf.Cos(r));
             // Camera um pouco mais alta e afastada: leitura de diorama,
             // com o kart emoldurado pela pista e pelo cenario fofo
-            float dist = Target != null && Target.IsBoosting ? 12.2f : 10.8f;
-            return Target.transform.position + back * dist + Vector3.up * 5.6f;
+            // Afasta e sobe um pouquinho com a velocidade: leitura de
+            // diorama em baixa, pista a frente em alta (so visual)
+            float speedK = Target != null
+                ? Mathf.Clamp01(Mathf.Abs(Target.Speed) / 28f) : 0f;
+            // Um tiquinho mais perto e mais baixa: piloto e kart leem
+            // maior na tela do celular sem perder a pista a frente
+            float dist = 10.0f + speedK * 1.1f
+                + (Target != null && Target.IsBoosting ? 0.9f : 0f);
+            return Target.transform.position + back * dist
+                + Vector3.up * (5.15f + speedK * 0.5f);
         }
 
         Vector3 LookPoint()
         {
-            return Target.transform.position + Target.Forward * 6.2f + Vector3.up * 1.15f;
+            return Target.transform.position + Target.Forward * 5.9f + Vector3.up * 1.08f;
         }
 
         void LateUpdate()
@@ -71,13 +84,20 @@ namespace KartFamilia
                 _lookSmooth = Vector3.Lerp(_lookSmooth, look, lookBlend);
             }
             transform.LookAt(_lookSmooth);
+            // Rolagem bem leve contra a curva: sensacao de brinquedo
+            // inclinando, sem enjoar (max ~1.6 grau)
+            float speedK = Mathf.Clamp01(Mathf.Abs(Target.Speed) / 28f);
+            float roll = -Target.SteerInput * speedK * 1.6f;
+            transform.Rotate(0f, 0f, roll, Space.Self);
 
             // FOV abre um pouquinho no turbo e volta suave: sensacao de
             // velocidade sem mexer em nada da jogabilidade
             if (_cam == null) _cam = GetComponent<Camera>();
             if (_cam != null)
             {
-                float targetFov = Target.IsBoosting ? 59f : 55f;
+                float targetFov = 55f
+                    + Mathf.Clamp01(Mathf.Abs(Target.Speed) / 28f) * 2f
+                    + (Target.IsBoosting ? 3f : 0f);
                 _fov = Mathf.Lerp(_fov, targetFov, 1f - Mathf.Exp(-dt * 3f));
                 _cam.fieldOfView = _fov;
             }

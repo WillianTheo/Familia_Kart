@@ -68,6 +68,10 @@ namespace KartFamilia
         {
             TouchLeft = TouchRight = TouchGas = TouchBrake = TouchItem = false;
             TouchPausePressed = false;
+            // A borda do item tambem zera entre corridas: Read nao roda no
+            // menu/contagem, entao um _itemWasDown velho engolia o primeiro
+            // aperto da corrida seguinte.
+            _itemWasDown = false;
         }
 
         static Vector2 ToHud(Vector2 screenPos)
@@ -100,8 +104,10 @@ namespace KartFamilia
                 if (t.phase == TouchPhase.Began && pause.Contains(p)) TouchPausePressed = true;
             }
 
-            // Mouse como reserva (editor/PC sem toque): segurar no retangulo.
-            if (!Input.touchSupported && Input.GetMouseButton(0))
+            // Mouse como reserva (editor/PC, inclusive com tela de toque):
+            // segurar no retangulo. touchCount==0 evita contar o toque de
+            // verdade duas vezes (toque emula mouse no IMGUI/legado).
+            if (Input.touchCount == 0 && Input.GetMouseButton(0))
             {
                 Vector2 p = ToHud(Input.mousePosition);
                 if (left.Contains(p)) TouchLeft = true;
@@ -115,29 +121,36 @@ namespace KartFamilia
 
         public static void Read(KartController player, ItemManager items)
         {
+            // Prioridade entre dispositivos (antes o eixo do gamepad
+            // sobrescrevia a tecla de direcao e o acelerador de um
+            // dispositivo vencia o freio de outro): toque > teclado >
+            // analogico na direcao; qualquer freio vence qualquer
+            // acelerador. Com um dispositivo so, nada muda.
             float steer = 0f;
             float throttle = 0f;
 
             if (Input.GetKey(KeyCode.LeftArrow) || Input.GetKey(KeyCode.A)) steer -= 1f;
             if (Input.GetKey(KeyCode.RightArrow) || Input.GetKey(KeyCode.D)) steer += 1f;
-            if (Input.GetKey(KeyCode.UpArrow) || Input.GetKey(KeyCode.W)) throttle += 1f;
-            if (Input.GetKey(KeyCode.DownArrow) || Input.GetKey(KeyCode.S)) throttle -= 1f;
+            bool keyGas = Input.GetKey(KeyCode.UpArrow) || Input.GetKey(KeyCode.W);
+            bool keyBrake = Input.GetKey(KeyCode.DownArrow) || Input.GetKey(KeyCode.S);
 
             // Gamepad (Input legado): analogico esquerdo, gatilhos/eixos e botoes.
             float axisX = SafeAxis("Horizontal");
-            if (Mathf.Abs(axisX) > 0.18f) steer = axisX;
+            if (steer == 0f && Mathf.Abs(axisX) > 0.18f) steer = axisX;
             float axisY = SafeAxis("Vertical");
-            if (axisY > 0.25f) throttle = Mathf.Max(throttle, axisY);
-            if (axisY < -0.25f) throttle = Mathf.Min(throttle, axisY);
+            if (axisY > 0.25f) throttle = axisY;
+            if (axisY < -0.25f) throttle = axisY;
             // Botoes comuns: A/Cross acelera, B/Circle ou X/Square freia.
-            if (Input.GetKey(KeyCode.JoystickButton0)) throttle = 1f;
-            if (Input.GetKey(KeyCode.JoystickButton1) || Input.GetKey(KeyCode.JoystickButton2)) throttle = -1f;
+            bool padGas = Input.GetKey(KeyCode.JoystickButton0);
+            bool padBrake = Input.GetKey(KeyCode.JoystickButton1)
+                || Input.GetKey(KeyCode.JoystickButton2);
 
-            // Toque: esquerda+direita juntas se anulam; freio vence o acelerador.
+            if (keyGas || padGas || TouchGas) throttle = 1f;
+            if (keyBrake || padBrake || TouchBrake) throttle = -1f;
+
+            // Toque: esquerda+direita juntas se anulam.
             if (TouchLeft || TouchRight)
                 steer = (TouchRight ? 1f : 0f) - (TouchLeft ? 1f : 0f);
-            if (TouchGas) throttle = 1f;
-            if (TouchBrake) throttle = -1f;
 
             player.SteerInput = Mathf.Clamp(steer, -1f, 1f);
             player.ThrottleInput = Mathf.Clamp(throttle, -1f, 1f);

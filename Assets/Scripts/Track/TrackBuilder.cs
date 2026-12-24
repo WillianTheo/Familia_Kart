@@ -43,8 +43,11 @@ namespace KartFamilia
             BuildStartLine(track, root);
             BuildStartArea(track, root);
             BuildTrackside(track, root);
+            BuildApexMarkers(track, root);
             BuildDecor(track, root);
+            BuildCloudShadows(root);
             BuildSky(root);
+            ApplyShadowBudget(root);
         }
 
         static void BuildGround(Transform root)
@@ -77,7 +80,7 @@ namespace KartFamilia
             ground.transform.localScale = new Vector3(64f, 1f, 64f);
             var renderer = ground.GetComponent<MeshRenderer>();
             renderer.sharedMaterial = mat;
-            renderer.receiveShadow = true;
+            renderer.receiveShadows = true;
             renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
         }
 
@@ -123,7 +126,7 @@ namespace KartFamilia
             mat.SetFloat("_Glossiness", 0.28f);
             var renderer = go.AddComponent<MeshRenderer>();
             renderer.sharedMaterial = mat;
-            renderer.receiveShadow = true;
+            renderer.receiveShadows = true;
             renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
         }
 
@@ -155,7 +158,7 @@ namespace KartFamilia
             go.AddComponent<MeshFilter>().sharedMesh = mesh;
             var renderer = go.AddComponent<MeshRenderer>();
             renderer.sharedMaterial = Visuals.Mat(new Color(0.98f, 0.94f, 0.80f));
-            renderer.receiveShadow = true;
+            renderer.receiveShadows = true;
             renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
         }
 
@@ -243,22 +246,26 @@ namespace KartFamilia
             // faixa quadriculada e bandeirinhas coloridas penduradas
             Vector3 right = new Vector3(tan.z, 0f, -tan.x);
             float postLat = TrackSpline.HalfWidth + 1.6f;
+            var portalCylinders = new List<GameObject>();
+            var portalBalls = new List<GameObject>();
             for (int s = -1; s <= 1; s += 2)
             {
                 Vector3 basePos = p + right * s * postLat;
                 // Plinto de pedra e anel dourado: poste de brinquedo bem acabado
-                Visuals.Cylinder("PlintoPoste", root, basePos + Vector3.up * 0.32f,
-                    new Vector3(1.7f, 0.32f, 1.7f), new Color(0.84f, 0.80f, 0.74f));
-                Visuals.Cylinder("AnelPlinto", root, basePos + Vector3.up * 0.72f,
-                    new Vector3(1.15f, 0.14f, 1.15f), new Color(0.98f, 0.78f, 0.20f));
+                portalCylinders.Add(Visuals.Cylinder("PlintoPoste", root, basePos + Vector3.up * 0.32f,
+                    new Vector3(1.7f, 0.32f, 1.7f), new Color(0.84f, 0.80f, 0.74f)));
+                portalCylinders.Add(Visuals.Cylinder("AnelPlinto", root, basePos + Vector3.up * 0.72f,
+                    new Vector3(1.15f, 0.14f, 1.15f), new Color(0.98f, 0.78f, 0.20f)));
                 for (int seg = 0; seg < 5; seg++)
-                    Visuals.Cylinder("Poste", root, basePos + Vector3.up * (0.8f + seg * 1.55f),
+                    portalCylinders.Add(Visuals.Cylinder("Poste", root, basePos + Vector3.up * (0.8f + seg * 1.55f),
                         new Vector3(0.55f, 0.78f, 0.55f),
-                        seg % 2 == 0 ? CurbRed : CurbWhite);
-                Visuals.WithMaterial(Visuals.Sphere("BolaPoste", root, basePos + Vector3.up * 8.3f,
+                        seg % 2 == 0 ? CurbRed : CurbWhite));
+                portalBalls.Add(Visuals.WithMaterial(Visuals.Sphere("BolaPoste", root, basePos + Vector3.up * 8.3f,
                     Vector3.one * 1.15f, new Color(0.98f, 0.78f, 0.20f)),
-                    Visuals.Glossy(new Color(0.98f, 0.78f, 0.20f)));
+                    Visuals.Glossy(new Color(0.98f, 0.78f, 0.20f))));
             }
+            Visuals.CombineStatic(root, "PostesPortal", portalCylinders, true, true);
+            Visuals.CombineStatic(root, "BolasPortal", portalBalls, true, true);
             var bannerTex = new Texture2D(128, 16);
             for (int yy = 0; yy < 16; yy++)
                 for (int xx = 0; xx < 128; xx++)
@@ -273,6 +280,30 @@ namespace KartFamilia
                 new Vector3(postLat * 2f, 1.5f, 0.35f), Color.white);
             banner.transform.rotation = Quaternion.LookRotation(tan, Vector3.up);
             banner.GetComponent<MeshRenderer>().sharedMaterial = bannerMat;
+            for (int face = -1; face <= 1; face += 2)
+            {
+                var bannerText = new GameObject("NomeFaixa");
+                bannerText.transform.SetParent(root, false);
+                bannerText.transform.position =
+                    p + Vector3.up * 7.6f + tan * (face * 0.24f);
+                bannerText.transform.rotation =
+                    Quaternion.LookRotation(tan * face, Vector3.up);
+                var tm = bannerText.AddComponent<TextMesh>();
+                tm.text = "KART DA FAMÍLIA";
+                tm.fontSize = 72;
+                tm.characterSize = 0.105f;
+                tm.fontStyle = FontStyle.Bold;
+                tm.anchor = TextAnchor.MiddleCenter;
+                tm.alignment = TextAlignment.Center;
+                tm.color = new Color(0.10f, 0.20f, 0.34f);
+                var tmRenderer = bannerText.GetComponent<MeshRenderer>();
+                if (tmRenderer != null)
+                {
+                    tmRenderer.shadowCastingMode =
+                        UnityEngine.Rendering.ShadowCastingMode.Off;
+                    tmRenderer.receiveShadows = false;
+                }
+            }
             // Moldura dourada da faixa + bandeiras quadriculadas nos postes,
             // tremulando para a frente da corrida
             for (int s = -1; s <= 1; s += 2)
@@ -296,6 +327,7 @@ namespace KartFamilia
                 new Color(0.30f, 0.75f, 0.95f), new Color(0.45f, 0.85f, 0.40f),
                 new Color(0.95f, 0.50f, 0.80f),
             };
+            var portalFlags = new List<GameObject>();
             for (int i = 0; i < 13; i++)
             {
                 float t = i / 12f;
@@ -307,8 +339,9 @@ namespace KartFamilia
                 flag.transform.rotation = Quaternion.LookRotation(tan, Vector3.up)
                     * Quaternion.Euler(180f, 0f, 0f);
                 flag.transform.localScale = new Vector3(1f, 1f, 0.25f);
-                Visuals.NoShadow(flag, true);
+                portalFlags.Add(flag);
             }
+            Visuals.CombineStatic(root, "BandeirinhasPortal", portalFlags, false, true);
         }
 
         /// <summary>
@@ -327,29 +360,33 @@ namespace KartFamilia
             BuildBalloonCluster(root, track.PointAtDistance(2f, TrackSpline.HalfWidth + 3.4f));
             BuildBalloonCluster(root, track.PointAtDistance(-30f, -(TrackSpline.HalfWidth + 4.2f)));
             // Pilhas de pneus emoldurando a reta de largada
-            BuildTireStack(track, root, 20f, -(TrackSpline.HalfWidth + 3.6f));
-            BuildTireStack(track, root, 20f, TrackSpline.HalfWidth + 3.6f);
-            BuildTireStack(track, root, 40f, -(TrackSpline.HalfWidth + 3.6f));
-            BuildTireStack(track, root, -38f, TrackSpline.HalfWidth + 3.6f);
+            var tireBodies = new List<GameObject>();
+            var tireTrim = new List<GameObject>();
+            BuildTireStack(track, root, 20f, -(TrackSpline.HalfWidth + 3.6f), tireBodies, tireTrim);
+            BuildTireStack(track, root, 20f, TrackSpline.HalfWidth + 3.6f, tireBodies, tireTrim);
+            BuildTireStack(track, root, 40f, -(TrackSpline.HalfWidth + 3.6f), tireBodies, tireTrim);
+            BuildTireStack(track, root, -38f, TrackSpline.HalfWidth + 3.6f, tireBodies, tireTrim);
+            Visuals.CombineStatic(root, "PilhasPneus", tireBodies, true, true);
+            Visuals.CombineStatic(root, "FaixasPneus", tireTrim, false, true);
         }
 
         static void BuildGridSlots(TrackSpline track, Transform root)
         {
             // Vagas pintadas exatamente onde a grade para (dist -8..-29,
             // lateral +-3.2, como no RaceManager): moldura creme + miolo
+            var slotBoxes = new List<GameObject>();
             for (int row = 0; row < 4; row++)
                 for (int col = 0; col < 2; col++)
                 {
                     float d = -8f - row * 7f;
                     float lat = col == 0 ? -3.2f : 3.2f;
                     var slot = TrackGroup(track, root, "VagaGrade", d, lat);
-                    var frame = Visuals.Box("MolduraVaga", slot, Vector3.up * 0.045f,
-                        new Vector3(2.7f, 0.04f, 3.9f), new Color(0.98f, 0.95f, 0.86f));
-                    Visuals.NoShadow(frame);
-                    var inner = Visuals.Box("MioloVaga", slot, Vector3.up * 0.06f,
-                        new Vector3(2.25f, 0.04f, 3.45f), new Color(0.30f, 0.32f, 0.42f));
-                    Visuals.NoShadow(inner);
+                    slotBoxes.Add(Visuals.Box("MolduraVaga", slot, Vector3.up * 0.045f,
+                        new Vector3(2.7f, 0.04f, 3.9f), new Color(0.98f, 0.95f, 0.86f)));
+                    slotBoxes.Add(Visuals.Box("MioloVaga", slot, Vector3.up * 0.06f,
+                        new Vector3(2.25f, 0.04f, 3.45f), new Color(0.30f, 0.32f, 0.42f)));
                 }
+            Visuals.CombineStatic(root, "VagasGrade", slotBoxes, false, true);
         }
 
         static void BuildGrandstand(TrackSpline track, Transform root)
@@ -360,14 +397,16 @@ namespace KartFamilia
             var stand = TrackGroup(track, root, "Arquibancada", -10f, -16.5f);
             Color wood = new Color(0.72f, 0.50f, 0.30f);
             Color cream = new Color(0.99f, 0.95f, 0.86f);
-            Visuals.Box("BaseArquibancada", stand, new Vector3(-1.8f, 0.35f, 0f),
-                new Vector3(7.6f, 0.7f, 36f), new Color(0.84f, 0.80f, 0.74f));
+            var standBoxes = new List<GameObject>();
+            var standPosts = new List<GameObject>();
+            standBoxes.Add(Visuals.Box("BaseArquibancada", stand, new Vector3(-1.8f, 0.35f, 0f),
+                new Vector3(7.6f, 0.7f, 36f), new Color(0.84f, 0.80f, 0.74f)));
             for (int tier = 0; tier < 3; tier++)
-                Visuals.Box("DegrauArquibancada", stand,
+                standBoxes.Add(Visuals.Box("DegrauArquibancada", stand,
                     new Vector3(0.9f - tier * 1.9f, 0.95f + tier * 1.05f, 0f),
-                    new Vector3(2.0f, 0.5f, 34f), tier % 2 == 0 ? wood : cream);
-            Visuals.Box("FundoArquibancada", stand, new Vector3(-4.6f, 2.6f, 0f),
-                new Vector3(0.5f, 5.2f, 36f), new Color(0.95f, 0.88f, 0.78f));
+                    new Vector3(2.0f, 0.5f, 34f), tier % 2 == 0 ? wood : cream));
+            standBoxes.Add(Visuals.Box("FundoArquibancada", stand, new Vector3(-4.6f, 2.6f, 0f),
+                new Vector3(0.5f, 5.2f, 36f), new Color(0.95f, 0.88f, 0.78f)));
             // Telhadinho listrado de feira sobre a torcida
             for (int i = 0; i < 6; i++)
             {
@@ -376,21 +415,40 @@ namespace KartFamilia
                     new Vector3(8.6f, 0.28f, 6f),
                     i % 2 == 0 ? CurbRed : CurbWhite);
                 stripe.transform.localRotation = Quaternion.Euler(0f, 0f, 9f);
+                standBoxes.Add(stripe);
             }
             for (int s = -1; s <= 1; s += 2)
                 for (int e = -1; e <= 1; e += 2)
-                    Visuals.Cylinder("PosteArquibancada", stand,
+                    standPosts.Add(Visuals.Cylinder("PosteArquibancada", stand,
                         new Vector3(s < 0 ? -4.2f : 1.6f, 2.9f, e * 16.8f),
-                        new Vector3(0.34f, 2.9f, 0.34f), wood);
+                        new Vector3(0.34f, 2.9f, 0.34f), wood));
             // Gradezinha da frente com bandeirolas
-            Visuals.Box("GradeArquibancada", stand, new Vector3(2.1f, 1.35f, 0f),
-                new Vector3(0.16f, 0.16f, 34f), cream);
+            standBoxes.Add(Visuals.Box("GradeArquibancada", stand, new Vector3(2.1f, 1.35f, 0f),
+                new Vector3(0.16f, 0.16f, 34f), cream));
+            Visuals.CombineStatic(root, "EstruturaArquibancada", standBoxes, true, true);
+            Visuals.CombineStatic(root, "PostesArquibancada", standPosts, true, true);
+            // Bandeiras nos cantos do telhado: a arquibancada vira marco
+            // da reta de largada vista de qualquer ponto da volta
+            for (int e = -1; e <= 1; e += 2)
+            {
+                Visuals.Cylinder("MastroArquibancada", stand,
+                    new Vector3(-4.2f, 7.6f, e * 16.8f),
+                    new Vector3(0.18f, 1.7f, 0.18f), wood);
+                var cornerFlag = Visuals.Cone("BandeiraArquibancada", stand,
+                    new Vector3(-4.2f, 8.85f, e * 16.8f + 0.85f),
+                    0.55f, 1.9f,
+                    e < 0 ? new Color(0.95f, 0.35f, 0.40f) : new Color(0.30f, 0.75f, 0.95f), 4);
+                cornerFlag.transform.localRotation = Quaternion.Euler(90f, 0f, 0f);
+                cornerFlag.transform.localScale = new Vector3(0.22f, 1f, 1f);
+                Visuals.NoShadow(cornerFlag, true);
+            }
             var flagColors = new[]
             {
                 new Color(0.95f, 0.35f, 0.40f), new Color(0.98f, 0.78f, 0.20f),
                 new Color(0.30f, 0.75f, 0.95f), new Color(0.45f, 0.85f, 0.40f),
                 new Color(0.95f, 0.50f, 0.80f), new Color(0.75f, 0.45f, 0.95f),
             };
+            var standFlags = new List<GameObject>();
             for (int i = 0; i < 12; i++)
             {
                 var flag = Visuals.Cone("BandeirolaArquibancada", stand,
@@ -398,8 +456,9 @@ namespace KartFamilia
                     0.42f, 0.95f, flagColors[i % flagColors.Length], 4);
                 flag.transform.localRotation = Quaternion.Euler(180f, 0f, 0f);
                 flag.transform.localScale = new Vector3(0.25f, 1f, 1f);
-                Visuals.NoShadow(flag, true);
+                standFlags.Add(flag);
             }
+            Visuals.CombineStatic(root, "BandeirolasArquibancada", standFlags, false, true);
             // Torcida: bolinhas coloridas nas cores dos karts da familia,
             // sentadas nos tres degraus (capsula = corpinho + cabeca num so)
             var crowdColors = new[]
@@ -411,18 +470,19 @@ namespace KartFamilia
                 new Color(0.98f, 0.95f, 0.88f), new Color(0.55f, 0.57f, 0.60f),
             };
             var rng = new System.Random(99);
+            var fans = new List<GameObject>();
             for (int tier = 0; tier < 3; tier++)
                 for (int i = 0; i < 14; i++)
                 {
                     if (rng.NextDouble() < 0.12) continue; // lugarzinho vazio
                     float z = -15.6f + i * 2.4f + (float)rng.NextDouble() * 0.7f;
                     float s = 0.85f + (float)rng.NextDouble() * 0.35f;
-                    var fan = Visuals.Capsule("Torcida", stand,
+                    fans.Add(Visuals.Capsule("Torcida", stand,
                         new Vector3(0.9f - tier * 1.9f, 1.75f + tier * 1.05f, z),
                         new Vector3(0.62f, 0.58f, 0.62f) * s,
-                        crowdColors[rng.Next(crowdColors.Length)]);
-                    Visuals.NoShadow(fan, true);
+                        crowdColors[rng.Next(crowdColors.Length)]));
                 }
+            Visuals.CombineStatic(root, "Torcida", fans, false, true);
         }
 
         static void BuildPodium(TrackSpline track, Transform root)
@@ -458,6 +518,7 @@ namespace KartFamilia
                 new Color(0.95f, 0.50f, 0.80f),
             };
             float lat = TrackSpline.HalfWidth + 1.6f;
+            var buntingFlags = new List<GameObject>();
             for (int s = -1; s <= 1; s += 2)
             {
                 Vector3 from = track.PointAtDistance(0f, s * lat) + Vector3.up * 7.9f;
@@ -478,9 +539,10 @@ namespace KartFamilia
                     flag.transform.rotation = Quaternion.LookRotation(tan, Vector3.up)
                         * Quaternion.Euler(180f, 0f, 0f);
                     flag.transform.localScale = new Vector3(1f, 1f, 0.25f);
-                    Visuals.NoShadow(flag, true);
+                    buntingFlags.Add(flag);
                 }
             }
+            Visuals.CombineStatic(root, "BandeirolasLargada", buntingFlags, false, true);
         }
 
         static void BuildBalloonCluster(Transform root, Vector3 basePos)
@@ -514,21 +576,19 @@ namespace KartFamilia
                 new Vector3(0.85f, 0.28f, 0.85f), new Color(0.84f, 0.80f, 0.74f));
         }
 
-        static void BuildTireStack(TrackSpline track, Transform root, float d, float lat)
+        static void BuildTireStack(TrackSpline track, Transform root, float d, float lat,
+            List<GameObject> bodies, List<GameObject> trim)
         {
             var stack = TrackGroup(track, root, "PilhaPneus", d, lat);
             var dark = new Color(0.18f, 0.18f, 0.22f);
-            Visuals.Cylinder("Pneus", stack, Vector3.up * 0.78f,
-                new Vector3(1.65f, 0.78f, 1.65f), dark);
-            var stripe1 = Visuals.Cylinder("FaixaPneu", stack, Vector3.up * 0.55f,
-                new Vector3(1.72f, 0.13f, 1.72f), CurbWhite);
-            Visuals.NoShadow(stripe1);
-            var stripe2 = Visuals.Cylinder("FaixaPneu", stack, Vector3.up * 1.18f,
-                new Vector3(1.72f, 0.13f, 1.72f), CurbRed);
-            Visuals.NoShadow(stripe2);
-            var top = Visuals.Cylinder("TopoPneu", stack, Vector3.up * 1.60f,
-                new Vector3(1.05f, 0.07f, 1.05f), new Color(0.30f, 0.30f, 0.36f));
-            Visuals.NoShadow(top);
+            bodies.Add(Visuals.Cylinder("Pneus", stack, Vector3.up * 0.78f,
+                new Vector3(1.65f, 0.78f, 1.65f), dark));
+            trim.Add(Visuals.Cylinder("FaixaPneu", stack, Vector3.up * 0.55f,
+                new Vector3(1.72f, 0.13f, 1.72f), CurbWhite));
+            trim.Add(Visuals.Cylinder("FaixaPneu", stack, Vector3.up * 1.18f,
+                new Vector3(1.72f, 0.13f, 1.72f), CurbRed));
+            trim.Add(Visuals.Cylinder("TopoPneu", stack, Vector3.up * 1.60f,
+                new Vector3(1.05f, 0.07f, 1.05f), new Color(0.30f, 0.30f, 0.36f)));
         }
 
         /// <summary>
@@ -551,31 +611,37 @@ namespace KartFamilia
         {
             // Lampadas de pracinha com globo aceso, alternando os lados
             var poleColor = new Color(0.16f, 0.38f, 0.36f);
-            var glow = Visuals.Emissive(new Color(1f, 0.85f, 0.50f), 0.95f);
+            var glow = Visuals.Emissive(new Color(1f, 0.83f, 0.46f), 1.12f);
+            var lampPosts = new List<GameObject>();
+            var lampArms = new List<GameObject>();
+            var lampGlobes = new List<GameObject>();
+            var lampCaps = new List<GameObject>();
             for (int i = 0; i < 8; i++)
             {
                 float d = 42f + i * 84f;
                 float side = i % 2 == 0 ? 1f : -1f;
                 var lamp = TrackGroup(track, root, "Lampada", d,
                     side * (TrackSpline.HalfWidth + 3.4f));
-                Visuals.Cylinder("BaseLampada", lamp, Vector3.up * 0.30f,
-                    new Vector3(0.72f, 0.30f, 0.72f), poleColor);
-                Visuals.Cylinder("PosteLampada", lamp, Vector3.up * 2.75f,
-                    new Vector3(0.24f, 2.45f, 0.24f), poleColor);
+                lampPosts.Add(Visuals.Cylinder("BaseLampada", lamp, Vector3.up * 0.30f,
+                    new Vector3(0.72f, 0.30f, 0.72f), poleColor));
+                lampPosts.Add(Visuals.Cylinder("PosteLampada", lamp, Vector3.up * 2.75f,
+                    new Vector3(0.24f, 2.45f, 0.24f), poleColor));
                 // Braco curvado para cima da pista (grupo +X = direita)
-                var arm = Visuals.Box("BracoLampada", lamp,
+                lampArms.Add(Visuals.Box("BracoLampada", lamp,
                     new Vector3(-side * 0.95f, 5.05f, 0f),
-                    new Vector3(2.0f, 0.16f, 0.16f), poleColor);
-                Visuals.NoShadow(arm);
+                    new Vector3(2.0f, 0.16f, 0.16f), poleColor));
                 var globe = Visuals.Sphere("GloboLampada", lamp,
                     new Vector3(-side * 1.85f, 4.78f, 0f),
                     Vector3.one * 0.72f, new Color(1f, 0.88f, 0.55f));
                 globe.GetComponent<MeshRenderer>().sharedMaterial = glow;
-                Visuals.NoShadow(globe, true);
-                var cap = Visuals.Cone("ChapeuLampada", lamp,
-                    new Vector3(-side * 1.85f, 5.32f, 0f), 0.62f, 0.55f, poleColor, 10);
-                Visuals.NoShadow(cap);
+                lampGlobes.Add(globe);
+                lampCaps.Add(Visuals.Cone("ChapeuLampada", lamp,
+                    new Vector3(-side * 1.85f, 5.32f, 0f), 0.62f, 0.55f, poleColor, 10));
             }
+            Visuals.CombineStatic(root, "PostesLampadas", lampPosts, true, true);
+            Visuals.CombineStatic(root, "BracosLampadas", lampArms, false, true);
+            Visuals.CombineStatic(root, "GlobosLampadas", lampGlobes, false, false);
+            Visuals.CombineStatic(root, "ChapeusLampadas", lampCaps, false, true);
         }
 
         static void BuildChevronSigns(TrackSpline track, Transform root)
@@ -593,6 +659,9 @@ namespace KartFamilia
             }
             candidates.Sort((a, b) => Mathf.Abs(b.y).CompareTo(Mathf.Abs(a.y)));
             var placed = new List<float>();
+            var signPosts = new List<GameObject>();
+            var signBoards = new List<GameObject>();
+            var signArrows = new List<GameObject>();
             foreach (var c in candidates)
             {
                 if (placed.Count >= 6) break;
@@ -606,11 +675,15 @@ namespace KartFamilia
                 }
                 if (tooClose) continue;
                 placed.Add(c.x);
-                BuildChevronSign(track, root, c.x - 16f, c.y);
+                BuildChevronSign(track, root, c.x - 16f, c.y, signPosts, signBoards, signArrows);
             }
+            Visuals.CombineStatic(root, "PostesPlacas", signPosts, true, true);
+            Visuals.CombineStatic(root, "QuadrosPlacas", signBoards, true, true);
+            Visuals.CombineStatic(root, "SetasPlacas", signArrows, false, true);
         }
 
-        static void BuildChevronSign(TrackSpline track, Transform root, float d, float signedAngle)
+        static void BuildChevronSign(TrackSpline track, Transform root, float d, float signedAngle,
+            List<GameObject> posts, List<GameObject> boards, List<GameObject> arrows)
         {
             // signedAngle < 0 = curva para a esquerda (ver OutsideSide)
             float outside = signedAngle < 0f ? 1f : -1f;
@@ -618,12 +691,12 @@ namespace KartFamilia
                 outside * (TrackSpline.HalfWidth + 3.1f));
             // Placa de frente para quem vem dirigindo
             sign.rotation = Quaternion.LookRotation(-track.TangentAtDistance(d), Vector3.up);
-            Visuals.Cylinder("PostePlaca", sign, Vector3.up * 0.95f,
-                new Vector3(0.26f, 0.95f, 0.26f), new Color(0.55f, 0.36f, 0.20f));
-            Visuals.Box("QuadroPlaca", sign, new Vector3(0f, 2.25f, 0f),
-                new Vector3(3.6f, 1.8f, 0.18f), new Color(0.99f, 0.96f, 0.90f));
-            Visuals.Box("MolduraPlaca", sign, new Vector3(0f, 3.22f, 0f),
-                new Vector3(3.7f, 0.20f, 0.22f), CurbRed);
+            posts.Add(Visuals.Cylinder("PostePlaca", sign, Vector3.up * 0.95f,
+                new Vector3(0.26f, 0.95f, 0.26f), new Color(0.55f, 0.36f, 0.20f)));
+            boards.Add(Visuals.Box("QuadroPlaca", sign, new Vector3(0f, 2.25f, 0f),
+                new Vector3(3.6f, 1.8f, 0.18f), new Color(0.99f, 0.96f, 0.90f)));
+            boards.Add(Visuals.Box("MolduraPlaca", sign, new Vector3(0f, 3.22f, 0f),
+                new Vector3(3.7f, 0.20f, 0.22f), CurbRed));
             // Setas duplas apontando para o lado da curva, do ponto de
             // vista do piloto (a placa esta virada para ele)
             float point = signedAngle < 0f ? 1f : -1f;
@@ -636,7 +709,7 @@ namespace KartFamilia
                         new Vector3(cx, 2.25f + armSide * 0.40f, 0.14f),
                         new Vector3(1.25f, 0.34f, 0.08f), CurbRed);
                     arm.transform.localRotation = Quaternion.Euler(0f, 0f, point * armSide * -42f);
-                    Visuals.NoShadow(arm);
+                    arrows.Add(arm);
                 }
             }
         }
@@ -645,12 +718,15 @@ namespace KartFamilia
         {
             // Cercas vivas redondinhas em trechos escolhidos: reta da
             // largada (miolo) e duas retas do fundo do quintal
-            BuildHedgeRun(track, root, -48f, 34f, -(TrackSpline.HalfWidth + 4.6f));
-            BuildHedgeRun(track, root, 238f, 282f, TrackSpline.HalfWidth + 4.4f);
-            BuildHedgeRun(track, root, 498f, 542f, -(TrackSpline.HalfWidth + 4.4f));
+            var hedges = new List<GameObject>();
+            BuildHedgeRun(track, root, -48f, 34f, -(TrackSpline.HalfWidth + 4.6f), hedges);
+            BuildHedgeRun(track, root, 238f, 282f, TrackSpline.HalfWidth + 4.4f, hedges);
+            BuildHedgeRun(track, root, 498f, 542f, -(TrackSpline.HalfWidth + 4.4f), hedges);
+            Visuals.CombineStatic(root, "CercasVivas", hedges, true, true);
         }
 
-        static void BuildHedgeRun(TrackSpline track, Transform root, float from, float to, float lat)
+        static void BuildHedgeRun(TrackSpline track, Transform root, float from, float to, float lat,
+            List<GameObject> hedges)
         {
             int index = 0;
             for (float d = from; d <= to; d += 5.6f, index++)
@@ -659,8 +735,8 @@ namespace KartFamilia
                 if (lat < 0f && d > -32f && d < 24f) continue;
                 var hedge = TrackGroup(track, root, "CercaViva", d, lat);
                 Color g = CanopyGreens[index % CanopyGreens.Length];
-                Visuals.Capsule("CercaViva", hedge, Vector3.up * 0.68f,
-                    new Vector3(1.25f, 2.7f, 1.25f), g, new Vector3(90f, 0f, 0f));
+                hedges.Add(Visuals.Capsule("CercaViva", hedge, Vector3.up * 0.68f,
+                    new Vector3(1.25f, 2.7f, 1.25f), g, new Vector3(90f, 0f, 0f)));
             }
         }
 
@@ -671,28 +747,30 @@ namespace KartFamilia
             {
                 new Color(0.98f, 0.45f, 0.60f), new Color(0.99f, 0.85f, 0.30f),
                 new Color(0.98f, 0.97f, 0.95f), new Color(0.70f, 0.55f, 0.98f),
-                new Color(0.98f, 0.55f, 0.30f),
+                new Color(0.99f, 0.72f, 0.85f),
             };
             float[] spots = { -56f, 30f, 64f, 152f, 208f, 288f, 362f, 456f, 522f, 592f };
             var rng = new System.Random(1234);
+            var bedSoil = new List<GameObject>();
+            var bedFlowers = new List<GameObject>();
             for (int i = 0; i < spots.Length; i++)
             {
                 float side = i % 2 == 0 ? -1f : 1f;
                 var bed = TrackGroup(track, root, "Canteiro", spots[i],
                     side * (TrackSpline.HalfWidth + 3.8f));
-                var soil = Visuals.Sphere("TerraCanteiro", bed, Vector3.up * 0.18f,
-                    new Vector3(1.9f, 0.55f, 4.4f), new Color(0.45f, 0.32f, 0.20f));
-                Visuals.NoShadow(soil);
+                bedSoil.Add(Visuals.Sphere("TerraCanteiro", bed, Vector3.up * 0.18f,
+                    new Vector3(1.9f, 0.55f, 4.4f), new Color(0.45f, 0.32f, 0.20f)));
                 for (int f = 0; f < 5; f++)
                 {
                     float z = -1.7f + f * 0.85f;
                     float x = (f % 2 == 0 ? -0.45f : 0.45f);
-                    var flower = Visuals.Sphere("FlorCanteiro", bed,
+                    bedFlowers.Add(Visuals.Sphere("FlorCanteiro", bed,
                         new Vector3(x, 0.62f, z), new Vector3(0.46f, 0.36f, 0.46f),
-                        flowerColors[rng.Next(flowerColors.Length)]);
-                    Visuals.NoShadow(flower, true);
+                        flowerColors[rng.Next(flowerColors.Length)]));
                 }
             }
+            Visuals.CombineStatic(root, "TerraCanteiros", bedSoil, false, true);
+            Visuals.CombineStatic(root, "FloresCanteiros", bedFlowers, false, true);
         }
 
         static void BuildHayBales(TrackSpline track, Transform root)
@@ -701,17 +779,20 @@ namespace KartFamilia
             float[] spots = { 158f, 198f, 326f, 452f, 492f, 606f };
             var straw = new Color(0.95f, 0.78f, 0.38f);
             var band = new Color(0.80f, 0.55f, 0.22f);
+            var bales = new List<GameObject>();
+            var straps = new List<GameObject>();
             foreach (float d in spots)
             {
                 float side = OutsideSide(track, d);
                 var bale = TrackGroup(track, root, "FardoFeno", d,
                     side * (TrackSpline.HalfWidth + 4.0f));
-                Visuals.Cylinder("Fardo", bale, Vector3.up * 0.95f,
-                    new Vector3(1.9f, 0.85f, 1.9f), straw, new Vector3(90f, 0f, 0f));
-                var strap = Visuals.Cylinder("CintaFardo", bale, Vector3.up * 0.95f,
-                    new Vector3(1.98f, 0.16f, 1.98f), band, new Vector3(90f, 0f, 0f));
-                Visuals.NoShadow(strap);
+                bales.Add(Visuals.Cylinder("Fardo", bale, Vector3.up * 0.95f,
+                    new Vector3(1.9f, 0.85f, 1.9f), straw, new Vector3(90f, 0f, 0f)));
+                straps.Add(Visuals.Cylinder("CintaFardo", bale, Vector3.up * 0.95f,
+                    new Vector3(1.98f, 0.16f, 1.98f), band, new Vector3(90f, 0f, 0f)));
             }
+            Visuals.CombineStatic(root, "FardosFeno", bales, true, true);
+            Visuals.CombineStatic(root, "CintasFeno", straps, false, true);
         }
 
         static void BuildPond(Transform root)
@@ -745,12 +826,11 @@ namespace KartFamilia
                 new Vector3(5.5f, 0.24f, -3f), new Vector3(-6f, 0.24f, -2f),
                 new Vector3(2f, 0.24f, 4.2f), new Vector3(-3.5f, 0.24f, 3f),
             };
+            var padList = new List<GameObject>();
             foreach (var padPos in pads)
-            {
-                var pad = Visuals.Cylinder("VitoriaRegia", pond.transform, padPos,
-                    new Vector3(1.7f, 0.05f, 1.7f), new Color(0.25f, 0.68f, 0.35f));
-                Visuals.NoShadow(pad, true);
-            }
+                padList.Add(Visuals.Cylinder("VitoriaRegia", pond.transform, padPos,
+                    new Vector3(1.7f, 0.05f, 1.7f), new Color(0.25f, 0.68f, 0.35f)));
+            Visuals.CombineStatic(root, "VitoriasRegias", padList, false, true);
             var lotus = Visuals.Sphere("FlorLago", pond.transform,
                 new Vector3(5.5f, 0.48f, -3f), new Vector3(0.5f, 0.42f, 0.5f),
                 new Color(0.98f, 0.62f, 0.80f));
@@ -771,15 +851,79 @@ namespace KartFamilia
             Visuals.Cone("BicoPato", duck.transform, new Vector3(0f, 0.55f, 0.92f),
                 0.20f, 0.45f, new Color(0.98f, 0.55f, 0.16f), 8)
                 .transform.localRotation = Quaternion.Euler(90f, 0f, 0f);
+            // Patinho filhote seguindo a mae, balancando fora de fase
+            var duckling = new GameObject("PatinhoFilhote");
+            duckling.transform.SetParent(pond.transform, false);
+            duckling.transform.localPosition = new Vector3(1.55f, 0.26f, -0.55f);
+            duckling.transform.rotation = Quaternion.Euler(0f, -35f, 0f);
+            var ducklingAnimator = duckling.AddComponent<DioramaAnimator>();
+            ducklingAnimator.BobAmplitude = 0.06f;
+            ducklingAnimator.BobSpeed = 2.1f;
+            Visuals.Sphere("CorpoFilhote", duckling.transform, Vector3.zero,
+                new Vector3(0.55f, 0.45f, 0.72f), duckYellow);
+            Visuals.Sphere("CabecaFilhote", duckling.transform, new Vector3(0f, 0.38f, 0.28f),
+                Vector3.one * 0.38f, duckYellow);
+            Visuals.Cone("BicoFilhote", duckling.transform, new Vector3(0f, 0.34f, 0.56f),
+                0.12f, 0.28f, new Color(0.98f, 0.55f, 0.16f), 8)
+                .transform.localRotation = Quaternion.Euler(90f, 0f, 0f);
+            // Trapichezinho de madeira na margem sul, para pescar de mentira
+            var dockWood = new Color(0.66f, 0.46f, 0.28f);
+            for (int i = 0; i < 3; i++)
+                Visuals.Box("TabuaTrapiche", pond.transform,
+                    new Vector3(-5.5f, 0.42f, 6.6f - i * 1.15f),
+                    new Vector3(2.6f, 0.16f, 1.0f), dockWood);
+            for (int s = -1; s <= 1; s += 2)
+                Visuals.Cylinder("EstacaTrapiche", pond.transform,
+                    new Vector3(-5.5f + s * 1.05f, 0.10f, 4.6f),
+                    new Vector3(0.28f, 0.55f, 0.28f), dockWood);
             // Juncos na margem
+            var reeds = new List<GameObject>();
             for (int i = 0; i < 6; i++)
             {
                 float a = i / 6f * Mathf.PI * 2f + 0.4f;
-                var reed = Visuals.Cone("Junco", pond.transform,
+                reeds.Add(Visuals.Cone("Junco", pond.transform,
                     new Vector3(Mathf.Cos(a) * 11.6f, 0.85f, Mathf.Sin(a) * 7.6f),
-                    0.22f, 1.9f, new Color(0.30f, 0.70f, 0.34f), 6);
-                Visuals.NoShadow(reed, true);
+                    0.22f, 1.9f, new Color(0.30f, 0.70f, 0.34f), 6));
             }
+            Visuals.CombineStatic(root, "JuncosLago", reeds, false, true);
+            // Reflexo falso: silhuetas escuras das arvores na agua e
+            // filetes de brilho do sol, bem maquete pintada
+            var reflectionMat = Visuals.Transparent(new Color(0.10f, 0.38f, 0.30f, 0.20f));
+            var reflections = new[]
+            {
+                new Vector3(-7f, 0.22f, -4.2f), new Vector3(6.5f, 0.22f, 3.8f),
+                new Vector3(0.5f, 0.22f, -5.2f),
+            };
+            var reflectionList = new List<GameObject>();
+            foreach (var reflPos in reflections)
+            {
+                var refl = Visuals.Sphere("ReflexoLago", pond.transform, reflPos,
+                    new Vector3(5.2f, 0.10f, 2.4f), Color.black);
+                refl.GetComponent<MeshRenderer>().sharedMaterial = reflectionMat;
+                reflectionList.Add(refl);
+            }
+            Visuals.CombineStatic(root, "ReflexosLago", reflectionList, false, false);
+            var glintMat = Visuals.Transparent(new Color(1f, 0.97f, 0.85f, 0.38f));
+            var glintList = new List<GameObject>();
+            for (int i = 0; i < 3; i++)
+            {
+                var glint = Visuals.Sphere("BrilhoSolLago", pond.transform,
+                    new Vector3(-4.5f + i * 3.4f, 0.23f, 1.8f - i * 1.5f),
+                    new Vector3(2.6f, 0.08f, 0.55f), Color.white);
+                glint.GetComponent<MeshRenderer>().sharedMaterial = glintMat;
+                glintList.Add(glint);
+            }
+            Visuals.CombineStatic(root, "BrilhosLago", glintList, false, false);
+            // Ondinha ao redor do patinho, pulsando devagar
+            var ripple = Visuals.Cylinder("OndinhaPato", pond.transform,
+                new Vector3(3.2f, 0.21f, 0.8f),
+                new Vector3(2.5f, 0.03f, 2.5f), Color.white);
+            ripple.GetComponent<MeshRenderer>().sharedMaterial =
+                Visuals.Transparent(new Color(0.95f, 0.99f, 1f, 0.20f));
+            Visuals.NoShadow(ripple, true);
+            var rippleAnimator = ripple.AddComponent<DioramaAnimator>();
+            rippleAnimator.PulseAmount = 0.16f;
+            rippleAnimator.BobSpeed = 1.5f;
             // Pedrinhas da margem
             var rockColor = new Color(0.72f, 0.74f, 0.78f);
             Visuals.Sphere("PedraLago", pond.transform, new Vector3(-11f, 0.35f, 4.5f),
@@ -809,7 +953,7 @@ namespace KartFamilia
             var window = Visuals.Box("JanelaMoinho", mill.transform, new Vector3(0f, 7.6f, -3.22f),
                 new Vector3(1.3f, 1.3f, 0.18f), new Color(1f, 0.85f, 0.5f));
             window.GetComponent<MeshRenderer>().sharedMaterial =
-                Visuals.Emissive(new Color(1f, 0.82f, 0.45f), 0.85f);
+                Visuals.Emissive(new Color(1f, 0.80f, 0.42f), 1.08f);
             Visuals.NoShadow(window, true);
             // Pas viradas para a reta da largada (sul, -Z)
             var blades = new GameObject("PasMoinho");
@@ -821,15 +965,40 @@ namespace KartFamilia
             animator.SpinSpeed = 14f;
             Visuals.Sphere("MioloMoinho", blades.transform, Vector3.zero,
                 Vector3.one * 0.95f, new Color(0.98f, 0.78f, 0.20f));
+            var bladeBoxes = new List<GameObject>();
             for (int i = 0; i < 4; i++)
             {
                 var bladePivot = new GameObject("PaMoinho");
                 bladePivot.transform.SetParent(blades.transform, false);
                 bladePivot.transform.localRotation = Quaternion.Euler(0f, 0f, i * 90f);
-                Visuals.Box("Pa", bladePivot.transform, new Vector3(0f, 3.1f, 0f),
-                    new Vector3(1.15f, 5.4f, 0.14f), cream);
-                Visuals.Box("PontaPa", bladePivot.transform, new Vector3(0f, 5.55f, 0f),
-                    new Vector3(1.3f, 0.75f, 0.16f), CurbRed);
+                bladeBoxes.Add(Visuals.Box("Pa", bladePivot.transform, new Vector3(0f, 3.1f, 0f),
+                    new Vector3(1.15f, 5.4f, 0.14f), cream));
+                bladeBoxes.Add(Visuals.Box("PontaPa", bladePivot.transform, new Vector3(0f, 5.55f, 0f),
+                    new Vector3(1.3f, 0.75f, 0.16f), CurbRed));
+            }
+            // Pas fundidas no pivo que gira: 8 caixas viram 2 malhas
+            Visuals.CombineStatic(blades.transform, "PasMoinho", bladeBoxes, true, true);
+            // Anel de tulipas e caminho de pedras na base: o moinho ganha
+            // quintal proprio, nao so uma torre plantada na grama
+            var tulipColors = new[]
+            {
+                new Color(0.95f, 0.35f, 0.40f), new Color(0.98f, 0.78f, 0.20f),
+                new Color(0.95f, 0.50f, 0.80f), new Color(0.98f, 0.97f, 0.95f),
+            };
+            for (int i = 0; i < 8; i++)
+            {
+                float a = i / 8f * Mathf.PI * 2f + 0.2f;
+                var tulip = Visuals.Cone("TulipaMoinho", mill.transform,
+                    new Vector3(Mathf.Cos(a) * 4.6f, 0.55f, Mathf.Sin(a) * 4.6f),
+                    0.34f, 1.1f, tulipColors[i % tulipColors.Length], 8);
+                Visuals.NoShadow(tulip, true);
+            }
+            for (int i = 0; i < 3; i++)
+            {
+                var stone = Visuals.Cylinder("PedraMoinho", mill.transform,
+                    new Vector3((i % 2 == 0 ? -0.45f : 0.45f), 0.10f, -4.6f - i * 1.7f),
+                    new Vector3(1.6f, 0.10f, 1.3f), new Color(0.88f, 0.84f, 0.78f));
+                Visuals.NoShadow(stone);
             }
         }
 
@@ -841,6 +1010,7 @@ namespace KartFamilia
             BuildHouses(root);
             BuildCones(track, root);
             BuildMountainsAndHills(root, rng);
+            BuildTreeRing(root, rng);
             BuildClouds(root, rng);
         }
 
@@ -852,6 +1022,11 @@ namespace KartFamilia
             // Posicao sorteada com rejeicao: nada nasce em cima de outra curva,
             // do laguinho ou do moinho.
             int planted = 0;
+            var trunks = new List<GameObject>();
+            var pineCast = new List<GameObject>();
+            var pineNoCast = new List<GameObject>();
+            var canopyCast = new List<GameObject>();
+            var canopyNoCast = new List<GameObject>();
             for (int attempt = 0; attempt < 320 && planted < 70; attempt++)
             {
                 float d = (float)rng.NextDouble() * track.Length;
@@ -865,8 +1040,9 @@ namespace KartFamilia
                 tree.transform.SetParent(root, false);
                 tree.transform.position = p;
                 tree.transform.rotation = Quaternion.Euler(0f, (float)rng.NextDouble() * 360f, 0f);
-                Visuals.Cylinder("Tronco", tree.transform, new Vector3(0f, 1.35f * s, 0f),
-                    new Vector3(0.62f * s, 1.35f * s, 0.62f * s), Trunk);
+                trunks.Add(Visuals.Cylinder("Tronco", tree.transform,
+                    new Vector3(0f, 1.35f * s, 0f),
+                    new Vector3(0.62f * s, 1.35f * s, 0.62f * s), Trunk));
 
                 double roll = rng.NextDouble();
                 if (roll < 0.22f)
@@ -878,9 +1054,12 @@ namespace KartFamilia
                         new Color(0.24f, 0.64f, 0.32f),
                     };
                     for (int k = 0; k < 3; k++)
-                        Visuals.Cone("CopaPinheiro", tree.transform,
+                    {
+                        var pine = Visuals.Cone("CopaPinheiro", tree.transform,
                             new Vector3(0f, (3.1f + k * 1.55f) * s, 0f),
                             (2.35f - k * 0.55f) * s, 2.6f * s, pineGreens[k], 10);
+                        if (k == 0) pineCast.Add(pine); else pineNoCast.Add(pine);
+                    }
                     continue;
                 }
 
@@ -893,16 +1072,24 @@ namespace KartFamilia
                     palette = CanopyGreens;
 
                 // Cachos: esfera grande no topo deslocada (brilho) + tres ao redor
-                Visuals.Sphere("Copa", tree.transform, new Vector3(0.45f, 4.55f, 0.3f) * s,
-                    new Vector3(3.5f, 3.25f, 3.5f) * s, palette[rng.Next(palette.Length)]);
+                canopyCast.Add(Visuals.Sphere("Copa", tree.transform, new Vector3(0.45f, 4.55f, 0.3f) * s,
+                    new Vector3(3.5f, 3.25f, 3.5f) * s, palette[rng.Next(palette.Length)]));
                 for (int k = 0; k < 3; k++)
                 {
                     float a = k / 3f * Mathf.PI * 2f + (float)rng.NextDouble();
                     var offset = new Vector3(Mathf.Cos(a) * 1.35f, 3.35f, Mathf.Sin(a) * 1.35f) * s;
-                    Visuals.Sphere("CopaLado", tree.transform, offset,
+                    var sideCanopy = Visuals.Sphere("CopaLado", tree.transform, offset,
                         new Vector3(2.5f, 2.3f, 2.5f) * s, palette[rng.Next(palette.Length)]);
+                    if (k == 0) canopyCast.Add(sideCanopy); else canopyNoCast.Add(sideCanopy);
                 }
             }
+            // Floresta inteira fundida por material: ~5 renderizadores
+            // por arvore viram um punhado no total, sombra incluida
+            Visuals.CombineStatic(root, "Troncos", trunks, false, true);
+            Visuals.CombineStatic(root, "CopasPinheiros", pineCast, true, true);
+            Visuals.CombineStatic(root, "CopasPinheirosTopo", pineNoCast, false, true);
+            Visuals.CombineStatic(root, "CopasArvores", canopyCast, true, true);
+            Visuals.CombineStatic(root, "CopasArvoresLado", canopyNoCast, false, true);
         }
 
         static void BuildBushesAndFlowers(TrackSpline track, Transform root, System.Random rng)
@@ -910,6 +1097,8 @@ namespace KartFamilia
             // Arbustos redondinhos perto da pista (com rejeicao de posicao
             // para nao nascerem no asfalto de outra curva)
             int bushes = 0;
+            var bushBodies = new List<GameObject>();
+            var bushTops = new List<GameObject>();
             for (int attempt = 0; attempt < 300 && bushes < 68; attempt++)
             {
                 float d = (float)rng.NextDouble() * track.Length;
@@ -920,12 +1109,13 @@ namespace KartFamilia
                 bushes++;
                 float s = 0.7f + (float)rng.NextDouble() * 0.9f;
                 Color g = CanopyGreens[rng.Next(CanopyGreens.Length)];
-                Visuals.Sphere("Arbusto", root, p + Vector3.up * 0.55f * s,
-                    new Vector3(1.7f, 1.25f, 1.7f) * s, g);
-                var top = Visuals.Sphere("ArbustoTopo", root, p + new Vector3(0.45f, 1.05f, 0.2f) * s,
-                    new Vector3(1.15f, 0.9f, 1.15f) * s, CanopyGreens[rng.Next(CanopyGreens.Length)]);
-                Visuals.NoShadow(top);
+                bushBodies.Add(Visuals.Sphere("Arbusto", root, p + Vector3.up * 0.55f * s,
+                    new Vector3(1.7f, 1.25f, 1.7f) * s, g));
+                bushTops.Add(Visuals.Sphere("ArbustoTopo", root, p + new Vector3(0.45f, 1.05f, 0.2f) * s,
+                    new Vector3(1.15f, 0.9f, 1.15f) * s, CanopyGreens[rng.Next(CanopyGreens.Length)]));
             }
+            Visuals.CombineStatic(root, "Arbustos", bushBodies, true, true);
+            Visuals.CombineStatic(root, "ArbustosTopo", bushTops, false, true);
 
             // Florzinhas coloridas e tufos de grama espalhados, concentrados
             // perto da pista onde a camera enxerga; sem sombra projetada
@@ -933,9 +1123,10 @@ namespace KartFamilia
             {
                 new Color(0.98f, 0.45f, 0.60f), new Color(0.99f, 0.85f, 0.30f),
                 new Color(0.98f, 0.97f, 0.95f), new Color(0.70f, 0.55f, 0.98f),
-                new Color(0.98f, 0.55f, 0.30f),
+                new Color(0.99f, 0.72f, 0.85f),
             };
             int flowers = 0;
+            var flowerList = new List<GameObject>();
             for (int attempt = 0; attempt < 340 && flowers < 95; attempt++)
             {
                 float d = (float)rng.NextDouble() * track.Length;
@@ -944,14 +1135,12 @@ namespace KartFamilia
                 Vector3 p = track.PointAtDistance(d, lat);
                 if (!IsClearOfTrack(track, p, 2.2f)) continue;
                 flowers++;
-                var flower = Visuals.Sphere("Flor", root, p + Vector3.up * 0.34f,
-                    new Vector3(0.42f, 0.32f, 0.42f), flowerColors[rng.Next(flowerColors.Length)]);
-                Visuals.NoShadow(flower, true);
-                var center = Visuals.Sphere("MioloFlor", root, p + Vector3.up * 0.50f,
-                    Vector3.one * 0.18f, new Color(0.99f, 0.85f, 0.30f));
-                Visuals.NoShadow(center, true);
+                flowerList.Add(Visuals.Sphere("Flor", root, p + Vector3.up * 0.36f,
+                    new Vector3(0.52f, 0.40f, 0.52f), flowerColors[rng.Next(flowerColors.Length)]));
             }
+            Visuals.CombineStatic(root, "Flores", flowerList, false, true);
             int tufts = 0;
+            var tuftList = new List<GameObject>();
             for (int attempt = 0; attempt < 280 && tufts < 72; attempt++)
             {
                 float d = (float)rng.NextDouble() * track.Length;
@@ -961,13 +1150,14 @@ namespace KartFamilia
                 if (!IsClearOfTrack(track, p, 2.0f)) continue;
                 tufts++;
                 float s = 0.7f + (float)rng.NextDouble() * 0.8f;
-                var tuft = Visuals.Cone("Tufo", root, p + Vector3.up * 0.35f * s,
-                    0.42f * s, 0.75f * s, CanopyGreens[rng.Next(CanopyGreens.Length)], 6);
-                Visuals.NoShadow(tuft, true);
+                tuftList.Add(Visuals.Cone("Tufo", root, p + Vector3.up * 0.35f * s,
+                    0.42f * s, 0.75f * s, CanopyGreens[rng.Next(CanopyGreens.Length)], 6));
             }
+            Visuals.CombineStatic(root, "Tufos", tuftList, false, true);
             // Pedrinhas espalhadas pelo quintal
             var rockColor = new Color(0.72f, 0.74f, 0.78f);
             int rocks = 0;
+            var rockList = new List<GameObject>();
             for (int attempt = 0; attempt < 120 && rocks < 14; attempt++)
             {
                 float d = (float)rng.NextDouble() * track.Length;
@@ -977,9 +1167,10 @@ namespace KartFamilia
                 if (!IsClearOfTrack(track, p, 2.8f)) continue;
                 rocks++;
                 float s = 0.6f + (float)rng.NextDouble() * 0.9f;
-                Visuals.Sphere("Pedra", root, p + Vector3.up * 0.30f * s,
-                    new Vector3(1.5f, 0.85f, 1.2f) * s, rockColor);
+                rockList.Add(Visuals.Sphere("Pedra", root, p + Vector3.up * 0.30f * s,
+                    new Vector3(1.5f, 0.85f, 1.2f) * s, rockColor));
             }
+            Visuals.CombineStatic(root, "Pedras", rockList, true, true);
         }
 
         static void BuildHouses(Transform root)
@@ -1010,6 +1201,12 @@ namespace KartFamilia
 
             Color trim = new Color(0.99f, 0.98f, 0.95f);
             Color wood = new Color(0.55f, 0.36f, 0.20f);
+            var houseCorners = new List<GameObject>();
+            var houseTrimBoxes = new List<GameObject>();
+            var houseCrossBoxes = new List<GameObject>();
+            var houseStones = new List<GameObject>();
+            var housePicketTips = new List<GameObject>();
+            var houseWinFlowers = new List<GameObject>();
             // Base de pedra e paredes creme com cantos arredondados (esferas)
             Visuals.Box("Base", house.transform, new Vector3(0f, 0.35f, 0f),
                 new Vector3(14.6f, 0.7f, 11.6f), new Color(0.78f, 0.74f, 0.70f));
@@ -1017,9 +1214,9 @@ namespace KartFamilia
                 new Vector3(14f, 6f, 11f), walls);
             for (int sx = -1; sx <= 1; sx += 2)
                 for (int sz = -1; sz <= 1; sz += 2)
-                    Visuals.Cylinder("Canto", house.transform,
+                    houseCorners.Add(Visuals.Cylinder("Canto", house.transform,
                         new Vector3(sx * 6.9f, 3.4f, sz * 5.4f),
-                        new Vector3(0.65f, 3f, 0.65f), trim);
+                        new Vector3(0.65f, 3f, 0.65f), trim));
             // Telhado piramidal envernizado com beiral e bolinha no topo
             var roof = Visuals.Cone("Telhado", house.transform, new Vector3(0f, 8.9f, 0f),
                 11.2f, 5.2f, roofColor, 4);
@@ -1050,37 +1247,30 @@ namespace KartFamilia
             Visuals.Box("Degrau", house.transform, new Vector3(0f, 0.25f, 6.4f),
                 new Vector3(3.2f, 0.5f, 1.6f), new Color(0.85f, 0.80f, 0.74f));
             // Janelas acesas com moldura, cruzeta e floreira
-            var windowGlow = Visuals.Emissive(new Color(1f, 0.82f, 0.45f), 0.85f);
+            var windowGlow = Visuals.Emissive(new Color(1f, 0.80f, 0.42f), 1.08f);
             for (int sd = -1; sd <= 1; sd += 2)
             {
-                var frame = Visuals.Box("MolduraJanela", house.transform, new Vector3(sd * 4.2f, 3.8f, 5.55f),
-                    new Vector3(2.7f, 2.7f, 0.22f), trim);
-                Visuals.NoShadow(frame);
+                houseTrimBoxes.Add(Visuals.Box("MolduraJanela", house.transform, new Vector3(sd * 4.2f, 3.8f, 5.55f),
+                    new Vector3(2.7f, 2.7f, 0.22f), trim));
                 var glass = Visuals.Box("Janela", house.transform, new Vector3(sd * 4.2f, 3.8f, 5.68f),
                     new Vector3(2.3f, 2.3f, 0.14f), new Color(1f, 0.85f, 0.5f));
                 glass.GetComponent<MeshRenderer>().sharedMaterial = windowGlow;
                 Visuals.NoShadow(glass, true);
                 if (detailed)
                 {
-                    var crossV = Visuals.Box("CruzetaV", house.transform, new Vector3(sd * 4.2f, 3.8f, 5.78f),
-                        new Vector3(0.18f, 2.3f, 0.08f), trim);
-                    Visuals.NoShadow(crossV, true);
-                    var crossH = Visuals.Box("CruzetaH", house.transform, new Vector3(sd * 4.2f, 3.8f, 5.78f),
-                        new Vector3(2.3f, 0.18f, 0.08f), trim);
-                    Visuals.NoShadow(crossH, true);
+                    houseCrossBoxes.Add(Visuals.Box("CruzetaV", house.transform, new Vector3(sd * 4.2f, 3.8f, 5.78f),
+                        new Vector3(0.18f, 2.3f, 0.08f), trim));
+                    houseCrossBoxes.Add(Visuals.Box("CruzetaH", house.transform, new Vector3(sd * 4.2f, 3.8f, 5.78f),
+                        new Vector3(2.3f, 0.18f, 0.08f), trim));
                 }
-                var planter = Visuals.Box("Floreira", house.transform, new Vector3(sd * 4.2f, 2.25f, 5.9f),
-                    new Vector3(2.7f, 0.55f, 0.7f), wood);
-                Visuals.NoShadow(planter);
+                houseTrimBoxes.Add(Visuals.Box("Floreira", house.transform, new Vector3(sd * 4.2f, 2.25f, 5.9f),
+                    new Vector3(2.7f, 0.55f, 0.7f), wood));
                 int flowerCount = detailed ? 3 : 1;
                 for (int f = 0; f < flowerCount; f++)
-                {
-                    var winFlower = Visuals.Sphere("FlorJanela", house.transform,
+                    houseWinFlowers.Add(Visuals.Sphere("FlorJanela", house.transform,
                         new Vector3(sd * 4.2f + (f - (flowerCount - 1) * 0.5f) * 0.8f, 2.75f, 5.95f),
                         Vector3.one * 0.42f,
-                        f % 2 == 0 ? new Color(0.98f, 0.45f, 0.60f) : new Color(0.99f, 0.85f, 0.30f));
-                    Visuals.NoShadow(winFlower, true);
-                }
+                        f % 2 == 0 ? new Color(0.98f, 0.45f, 0.60f) : new Color(0.99f, 0.85f, 0.30f)));
             }
             // Janelinha redonda no sotao
             var attic = Visuals.Cylinder("JanelaSotao", house.transform, new Vector3(0f, 6.9f, 4.4f),
@@ -1090,31 +1280,29 @@ namespace KartFamilia
             // Caminho de pedras e cerquinha branca na frente
             int stones = detailed ? 4 : 2;
             for (int i = 0; i < stones; i++)
-            {
-                var stone = Visuals.Cylinder("PedraCaminho", house.transform,
+                houseStones.Add(Visuals.Cylinder("PedraCaminho", house.transform,
                     new Vector3((i % 2 == 0 ? -0.5f : 0.5f), 0.12f, 8.2f + i * 1.9f),
-                    new Vector3(1.7f, 0.12f, 1.4f), new Color(0.88f, 0.84f, 0.78f));
-                Visuals.NoShadow(stone);
-            }
-            for (int i = -6; i <= 6; i++)
+                    new Vector3(1.7f, 0.12f, 1.4f), new Color(0.88f, 0.84f, 0.78f)));
+            for (int i = -6; i <= 6; i += 2)
             {
                 if (Mathf.Abs(i) <= 1) continue; // abertura do portaozinho
-                var picket = Visuals.Box("Cerca", house.transform, new Vector3(i * 1.55f, 0.75f, 11.5f),
-                    new Vector3(0.28f, 1.5f, 0.12f), trim);
-                Visuals.NoShadow(picket);
+                houseTrimBoxes.Add(Visuals.Box("Cerca", house.transform, new Vector3(i * 1.55f, 0.75f, 11.5f),
+                    new Vector3(0.28f, 1.5f, 0.12f), trim));
                 if (detailed)
-                {
-                    var tip = Visuals.Cone("PontaCerca", house.transform, new Vector3(i * 1.55f, 1.7f, 11.5f),
-                        0.24f, 0.45f, trim, 4);
-                    Visuals.NoShadow(tip, true);
-                }
+                    housePicketTips.Add(Visuals.Cone("PontaCerca", house.transform, new Vector3(i * 1.55f, 1.7f, 11.5f),
+                        0.24f, 0.45f, trim, 4));
             }
-            var railL = Visuals.Box("TraveCerca", house.transform, new Vector3(-6.2f, 1f, 11.5f),
-                new Vector3(7.6f, 0.22f, 0.1f), trim);
-            Visuals.NoShadow(railL);
-            var railR = Visuals.Box("TraveCerca", house.transform, new Vector3(6.2f, 1f, 11.5f),
-                new Vector3(7.6f, 0.22f, 0.1f), trim);
-            Visuals.NoShadow(railR);
+            houseTrimBoxes.Add(Visuals.Box("TraveCerca", house.transform, new Vector3(-6.2f, 1f, 11.5f),
+                new Vector3(7.6f, 0.22f, 0.1f), trim));
+            houseTrimBoxes.Add(Visuals.Box("TraveCerca", house.transform, new Vector3(6.2f, 1f, 11.5f),
+                new Vector3(7.6f, 0.22f, 0.1f), trim));
+            // Acabamento da casinha fundido por material, na escala dela
+            Visuals.CombineStatic(house.transform, "CantosCasa", houseCorners, true, true);
+            Visuals.CombineStatic(house.transform, "AcabamentoCasa", houseTrimBoxes, false, true);
+            Visuals.CombineStatic(house.transform, "CruzetasCasa", houseCrossBoxes, false, true);
+            Visuals.CombineStatic(house.transform, "PedrasCasa", houseStones, false, true);
+            Visuals.CombineStatic(house.transform, "PontasCercaCasa", housePicketTips, false, true);
+            Visuals.CombineStatic(house.transform, "FloresJanelaCasa", houseWinFlowers, false, true);
             if (detailed) BuildFamilyYard(house.transform);
         }
 
@@ -1154,20 +1342,20 @@ namespace KartFamilia
             Visuals.Sphere("AlmofadaGato", house, new Vector3(10.8f, 0.28f, 6.1f),
                 new Vector3(1.7f, 0.45f, 1.3f), new Color(0.95f, 0.50f, 0.70f));
             // Hortinha com fileiras verdinhas
+            var yardSoil = new List<GameObject>();
+            var yardCrops = new List<GameObject>();
             for (int row = 0; row < 2; row++)
             {
-                var soil = Visuals.Box("TerraHorta", house,
+                yardSoil.Add(Visuals.Box("TerraHorta", house,
                     new Vector3(10.6f, 0.28f, -2.6f - row * 2.2f),
-                    new Vector3(4.6f, 0.55f, 1.5f), new Color(0.45f, 0.32f, 0.20f));
-                Visuals.NoShadow(soil);
+                    new Vector3(4.6f, 0.55f, 1.5f), new Color(0.45f, 0.32f, 0.20f)));
                 for (int i = 0; i < 4; i++)
-                {
-                    var crop = Visuals.Sphere("VerduraHorta", house,
+                    yardCrops.Add(Visuals.Sphere("VerduraHorta", house,
                         new Vector3(8.9f + i * 1.15f, 0.85f, -2.6f - row * 2.2f),
-                        Vector3.one * 0.62f, CanopyGreens[(i + row) % CanopyGreens.Length]);
-                    Visuals.NoShadow(crop);
-                }
+                        Vector3.one * 0.62f, CanopyGreens[(i + row) % CanopyGreens.Length]));
             }
+            Visuals.CombineStatic(house, "TerraHorta", yardSoil, false, true);
+            Visuals.CombineStatic(house, "VerdurasHorta", yardCrops, false, true);
             // Mesinha de piquenique com guarda-sol listrado
             Visuals.Box("MesaQuintal", house, new Vector3(-10.8f, 1.05f, 8.6f),
                 new Vector3(3.4f, 0.22f, 1.9f), wood);
@@ -1193,69 +1381,82 @@ namespace KartFamilia
             var cupWater = Visuals.Cylinder("AguaCopo", house, new Vector3(2.4f, 0.78f, 6.8f),
                 new Vector3(0.60f, 0.05f, 0.60f), new Color(0.55f, 0.85f, 0.98f));
             Visuals.NoShadow(cupWater, true);
+            // Gatinho cinza sentado na porta, do lado do copo azul,
+            // esperando a familia chegar (cinza frio, como o Guri)
+            var porchGrey = new Color(0.55f, 0.57f, 0.60f);
+            Visuals.Sphere("GatoPortaCorpo", house, new Vector3(3.55f, 0.55f, 6.7f),
+                new Vector3(0.95f, 1.05f, 0.90f), porchGrey);
+            Visuals.Sphere("GatoPortaCabeca", house, new Vector3(3.55f, 1.35f, 6.85f),
+                new Vector3(0.78f, 0.70f, 0.72f), porchGrey);
+            for (int s = -1; s <= 1; s += 2)
+            {
+                var ear = Visuals.Cone("GatoPortaOrelha", house,
+                    new Vector3(3.55f + s * 0.26f, 1.82f, 6.80f), 0.18f, 0.40f, porchGrey, 8);
+                ear.transform.localRotation = Quaternion.Euler(0f, 0f, s * -10f);
+            }
+            Visuals.Capsule("GatoPortaRabo", house, new Vector3(4.15f, 0.30f, 6.35f),
+                new Vector3(0.22f, 0.55f, 0.22f), porchGrey, new Vector3(78f, 0f, -24f));
         }
 
         static void BuildCones(TrackSpline track, Transform root)
         {
             // Cones gordinhos laranja com faixa branca e base quadrada
             var orange = new Color(0.98f, 0.52f, 0.16f);
+            var coneBases = new List<GameObject>();
+            var coneBodies = new List<GameObject>();
+            var coneStripes = new List<GameObject>();
             for (int i = 0; i < 30; i++)
             {
                 float d = track.Length * i / 30f;
                 float side = i % 2 == 0 ? -1f : 1f;
                 Vector3 p = track.PointAtDistance(d, side * (TrackSpline.HalfWidth + 2.3f));
-                var coneBase = Visuals.Box("BaseCone", root, p + Vector3.up * 0.09f,
-                    new Vector3(1.05f, 0.18f, 1.05f), orange);
-                Visuals.NoShadow(coneBase);
-                Visuals.Cone("Cone", root, p + Vector3.up * 0.72f, 0.58f, 1.15f, orange, 12);
-                var stripe = Visuals.Cylinder("FaixaCone", root, p + Vector3.up * 0.72f,
-                    new Vector3(0.72f, 0.16f, 0.72f), CurbWhite);
-                Visuals.NoShadow(stripe, true);
+                coneBases.Add(Visuals.Box("BaseCone", root, p + Vector3.up * 0.09f,
+                    new Vector3(1.05f, 0.18f, 1.05f), orange));
+                coneBodies.Add(Visuals.Cone("Cone", root, p + Vector3.up * 0.72f, 0.58f, 1.15f, orange, 12));
+                coneStripes.Add(Visuals.Cylinder("FaixaCone", root, p + Vector3.up * 0.72f,
+                    new Vector3(0.72f, 0.16f, 0.72f), CurbWhite));
             }
+            Visuals.CombineStatic(root, "BasesCones", coneBases, false, true);
+            Visuals.CombineStatic(root, "Cones", coneBodies, true, true);
+            Visuals.CombineStatic(root, "FaixasCones", coneStripes, false, true);
         }
 
         static void BuildMountainsAndHills(Transform root, System.Random rng)
         {
             // Colinas verdes macias no horizonte proximo
+            var hills = new List<GameObject>();
             for (int i = 0; i < 14; i++)
             {
                 float a = i / 14f * Mathf.PI * 2f + 0.2f;
                 float dist = 205f + (float)rng.NextDouble() * 45f;
                 Vector3 p = new Vector3(Mathf.Cos(a) * dist, 0f, Mathf.Sin(a) * dist);
                 float s = 0.8f + (float)rng.NextDouble() * 0.7f;
-                var hill = Visuals.Sphere("Colina", root, p + Vector3.down * 6f * s,
+                hills.Add(Visuals.Sphere("Colina", root, p + Vector3.down * 6f * s,
                     new Vector3(95f, 34f, 95f) * s,
-                    i % 2 == 0 ? new Color(0.34f, 0.66f, 0.36f) : new Color(0.40f, 0.72f, 0.38f));
-                hill.GetComponent<MeshRenderer>().shadowCastingMode =
-                    UnityEngine.Rendering.ShadowCastingMode.Off;
+                    i % 2 == 0 ? new Color(0.34f, 0.66f, 0.36f) : new Color(0.40f, 0.72f, 0.38f)));
             }
+            Visuals.CombineStatic(root, "Colinas", hills, false, false);
             // Montanhas em duas camadas pastel com neve macia
+            var mountains = new List<GameObject>();
             for (int i = 0; i < 11; i++)
             {
                 float a = i / 11f * Mathf.PI * 2f;
                 Vector3 p = new Vector3(Mathf.Cos(a) * 315f, 0f, Mathf.Sin(a) * 315f);
-                var far = Visuals.Cone("MontanhaLonge", root, p + Vector3.up * 26f,
-                    82f, 56f, new Color(0.55f, 0.68f, 0.88f), 8);
-                far.GetComponent<MeshRenderer>().shadowCastingMode =
-                    UnityEngine.Rendering.ShadowCastingMode.Off;
-                var snow = Visuals.Cone("Neve", root, p + Vector3.up * 44f,
-                    30f, 20f, new Color(0.99f, 0.99f, 1f), 8);
-                snow.GetComponent<MeshRenderer>().shadowCastingMode =
-                    UnityEngine.Rendering.ShadowCastingMode.Off;
+                mountains.Add(Visuals.Cone("MontanhaLonge", root, p + Vector3.up * 26f,
+                    82f, 56f, new Color(0.55f, 0.68f, 0.88f), 8));
+                mountains.Add(Visuals.Cone("Neve", root, p + Vector3.up * 44f,
+                    30f, 20f, new Color(0.99f, 0.99f, 1f), 8));
             }
             for (int i = 0; i < 8; i++)
             {
                 float a = i / 8f * Mathf.PI * 2f + 0.35f;
                 Vector3 p = new Vector3(Mathf.Cos(a) * 262f, 0f, Mathf.Sin(a) * 262f);
-                var near = Visuals.Cone("Montanha", root, p + Vector3.up * 17f,
-                    58f, 38f, new Color(0.42f, 0.62f, 0.72f), 8);
-                near.GetComponent<MeshRenderer>().shadowCastingMode =
-                    UnityEngine.Rendering.ShadowCastingMode.Off;
-                var snow = Visuals.Cone("Neve", root, p + Vector3.up * 30f,
-                    20f, 13f, new Color(0.99f, 0.99f, 1f), 8);
-                snow.GetComponent<MeshRenderer>().shadowCastingMode =
-                    UnityEngine.Rendering.ShadowCastingMode.Off;
+                mountains.Add(Visuals.Cone("Montanha", root, p + Vector3.up * 17f,
+                    58f, 38f, new Color(0.42f, 0.62f, 0.72f), 8));
+                mountains.Add(Visuals.Cone("Neve", root, p + Vector3.up * 30f,
+                    20f, 13f, new Color(0.99f, 0.99f, 1f), 8));
             }
+            Visuals.CombineStatic(root, "Montanhas", mountains, false, false);
         }
 
         static void BuildClouds(Transform root, System.Random rng)
@@ -1278,15 +1479,16 @@ namespace KartFamilia
                     new Vector3(0f, 0f, 0f), new Vector3(7.5f, 1.2f, 0.5f),
                     new Vector3(-7f, 0.8f, -0.5f), new Vector3(2.5f, 2.6f, 0f),
                 };
+                var puffList = new List<GameObject>();
                 foreach (var puff in puffs)
                 {
                     var sphere = Visuals.Sphere("NuvemFofo", cloud.transform, puff * s,
                         new Vector3(13f, 6.5f, 9.5f) * s, Color.white);
-                    var renderer = sphere.GetComponent<MeshRenderer>();
-                    renderer.sharedMaterial = cloudMat;
-                    renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-                    renderer.receiveShadow = false;
+                    sphere.GetComponent<MeshRenderer>().sharedMaterial = cloudMat;
+                    puffList.Add(sphere);
                 }
+                // Fofos fundidos na nuvem que deriva: 4 renderers viram 1
+                Visuals.CombineStatic(cloud.transform, "Nuvem", puffList, false, false);
             }
             // Solzinho de maquete no ceu
             var sunBall = Visuals.Sphere("Solzinho", root, new Vector3(-190f, 150f, -260f),
@@ -1294,7 +1496,144 @@ namespace KartFamilia
             var sunRenderer = sunBall.GetComponent<MeshRenderer>();
             sunRenderer.sharedMaterial = Visuals.Emissive(new Color(1f, 0.85f, 0.40f), 1.1f);
             sunRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-            sunRenderer.receiveShadow = false;
+            sunRenderer.receiveShadows = false;
+        }
+
+        /// <summary>
+        /// Marcadores de apex por dentro das curvas mais fechadas: totem
+        /// listrado com bandeirinha, para o piloto ler o ponto da curva
+        /// (as placas de seta ja marcam o lado de fora, antes dela).
+        /// </summary>
+        static void BuildApexMarkers(TrackSpline track, Transform root)
+        {
+            var candidates = new List<Vector2>();
+            for (float d = 0f; d < track.Length; d += 5f)
+            {
+                Vector3 t0 = track.TangentAtDistance(d - 18f);
+                Vector3 t1 = track.TangentAtDistance(d + 18f);
+                float angle = Vector3.Angle(t0, t1);
+                float sign = Vector3.Cross(t0, t1).y < 0f ? -1f : 1f;
+                candidates.Add(new Vector2(d, angle * sign));
+            }
+            candidates.Sort((a, b) => Mathf.Abs(b.y).CompareTo(Mathf.Abs(a.y)));
+            var flagColors = new[]
+            {
+                new Color(0.95f, 0.35f, 0.40f), new Color(0.30f, 0.75f, 0.95f),
+                new Color(0.98f, 0.78f, 0.20f), new Color(0.45f, 0.85f, 0.40f),
+                new Color(0.95f, 0.50f, 0.80f), new Color(0.75f, 0.45f, 0.95f),
+            };
+            var placed = new List<float>();
+            var apexTotems = new List<GameObject>();
+            var apexBands = new List<GameObject>();
+            var apexBalls = new List<GameObject>();
+            foreach (var c in candidates)
+            {
+                if (placed.Count >= 6) break;
+                if (Mathf.Abs(c.y) < 40f) break;
+                bool tooClose = false;
+                foreach (float p in placed)
+                {
+                    float gap = Mathf.Abs(Mathf.DeltaAngle(
+                        c.x / track.Length * 360f, p / track.Length * 360f))
+                        / 360f * track.Length;
+                    if (gap < 60f) { tooClose = true; break; }
+                }
+                if (tooClose) continue;
+                float inside = c.y < 0f ? -1f : 1f;
+                Vector3 pos = track.PointAtDistance(c.x,
+                    inside * (TrackSpline.HalfWidth + 1.9f));
+                if (!IsClearOfTrack(track, pos, 1.1f)) continue;
+                placed.Add(c.x);
+                var apex = TrackGroup(track, root, "Apex", c.x,
+                    inside * (TrackSpline.HalfWidth + 1.9f));
+                apexTotems.Add(Visuals.Cylinder("TotemApex", apex, Vector3.up * 0.55f,
+                    new Vector3(0.85f, 0.55f, 0.85f), CurbRed));
+                apexBands.Add(Visuals.Cylinder("FaixaApex", apex, Vector3.up * 0.85f,
+                    new Vector3(0.92f, 0.18f, 0.92f), CurbWhite));
+                var ball = Visuals.Sphere("BolaApex", apex, Vector3.up * 1.42f,
+                    Vector3.one * 0.62f, flagColors[placed.Count % flagColors.Length]);
+                ball.GetComponent<MeshRenderer>().sharedMaterial =
+                    Visuals.Glossy(flagColors[placed.Count % flagColors.Length]);
+                apexBalls.Add(ball);
+            }
+            Visuals.CombineStatic(root, "TotensApex", apexTotems, true, true);
+            Visuals.CombineStatic(root, "FaixasApex", apexBands, false, true);
+            Visuals.CombineStatic(root, "BolasApex", apexBalls, false, true);
+        }
+
+        /// <summary>
+        /// Sombras de nuvem falsas: elipses macias e transparentes
+        /// derivando devagar sobre grama e pista. Vendem o ceu de
+        /// diorama sem custar quase nada (8 renderers, sem sombra real).
+        /// </summary>
+        static void BuildCloudShadows(Transform root)
+        {
+            var rng = new System.Random(2024);
+            var mat = Visuals.Transparent(new Color(0.10f, 0.22f, 0.30f, 0.11f));
+            for (int i = 0; i < 8; i++)
+            {
+                float x = (float)(rng.NextDouble() * 360.0 - 180.0);
+                float z = (float)(rng.NextDouble() * 360.0 - 180.0);
+                float sx = 34f + (float)rng.NextDouble() * 30f;
+                var blob = Visuals.Cylinder("SombraNuvem", root,
+                    new Vector3(x, 0.07f, z),
+                    new Vector3(sx, 0.02f, sx * 0.62f), Color.black);
+                blob.GetComponent<MeshRenderer>().sharedMaterial = mat;
+                Visuals.NoShadow(blob, true);
+                var drift = blob.AddComponent<DioramaAnimator>();
+                drift.DriftSpeed = 0.7f + (float)rng.NextDouble() * 0.5f;
+            }
+        }
+
+        /// <summary>
+        /// Anel de arvores-silhueta entre o quintal e as colinas:
+        /// camada intermediaria de fundo (azul-esverdeada, como
+        /// maquete pintada) para o horizonte nao pular direto da
+        /// grama para a montanha. 20 renderers, sem sombra.
+        /// </summary>
+        static void BuildTreeRing(Transform root, System.Random rng)
+        {
+            var tones = new[]
+            {
+                new Color(0.24f, 0.52f, 0.38f), new Color(0.30f, 0.58f, 0.40f),
+                new Color(0.20f, 0.48f, 0.42f),
+            };
+            var ringCones = new List<GameObject>();
+            var ringSpheres = new List<GameObject>();
+            for (int i = 0; i < 20; i++)
+            {
+                float a = i / 20f * Mathf.PI * 2f + 0.13f;
+                float dist = 172f + (float)rng.NextDouble() * 26f;
+                Vector3 p = new Vector3(Mathf.Cos(a) * dist, 0f, Mathf.Sin(a) * dist);
+                float s = 0.85f + (float)rng.NextDouble() * 0.7f;
+                Color tone = tones[i % tones.Length];
+                if (i % 3 == 0)
+                    ringCones.Add(Visuals.Cone("ArvoreFundo", root, p + Vector3.up * 7.5f * s,
+                        6.5f * s, 16f * s, tone, 8));
+                else
+                    ringSpheres.Add(Visuals.Sphere("ArvoreFundo", root, p + Vector3.up * 6.5f * s,
+                        new Vector3(15f, 13f, 15f) * s, tone));
+            }
+            Visuals.CombineStatic(root, "ArvoresFundoPinheiros", ringCones, false, false);
+            Visuals.CombineStatic(root, "ArvoresFundoCopas", ringSpheres, false, false);
+        }
+
+        /// <summary>
+        /// Orcamento de sombras do cenario: pecinhas com volume pequeno
+        /// (postes finos, cercas, enfeites) param de projetar sombra.
+        /// O passe de sombras e o custo escondido no Android; a silhueta
+        /// que importa (arvores, casas, cercas vivas, karts) continua.
+        /// </summary>
+        static void ApplyShadowBudget(Transform root)
+        {
+            var renderers = root.GetComponentsInChildren<MeshRenderer>(true);
+            foreach (var r in renderers)
+            {
+                Vector3 size = r.bounds.size;
+                if (size.x * size.y * size.z < 0.45f)
+                    r.shadowCastingMode =
+                        UnityEngine.Rendering.ShadowCastingMode.Off;
+            }
         }
 
         static void BuildSky(Transform root)
@@ -1306,10 +1645,12 @@ namespace KartFamilia
             sun.transform.rotation = Quaternion.Euler(50f, -35f, 0f);
             var light = sun.AddComponent<Light>();
             light.type = LightType.Directional;
-            light.color = new Color(1f, 0.93f, 0.80f);
-            light.intensity = 1.32f;
+            light.color = new Color(1f, 0.90f, 0.73f);
+            light.intensity = 1.34f;
             light.shadows = LightShadows.Soft;
-            light.shadowStrength = 0.56f;
+            // Sombra um tiquinho mais presente: assenta kart e arvore
+            // na grama sem endurecer o pastel
+            light.shadowStrength = 0.60f;
             light.shadowBias = 0.03f;
             light.shadowNormalBias = 0.45f;
             light.shadowNearPlane = 2f;
@@ -1318,19 +1659,22 @@ namespace KartFamilia
             // chao quente — o banho de luz macio do remake. Intensidade
             // contida para a cor ficar pastel saturada, nao lavada.
             RenderSettings.ambientMode = UnityEngine.Rendering.AmbientMode.Trilight;
-            RenderSettings.ambientSkyColor = new Color(0.60f, 0.76f, 0.97f);
-            RenderSettings.ambientEquatorColor = new Color(0.62f, 0.78f, 0.60f);
-            RenderSettings.ambientGroundColor = new Color(0.50f, 0.42f, 0.30f);
-            RenderSettings.ambientIntensity = 1.02f;
+            RenderSettings.ambientSkyColor = new Color(0.58f, 0.74f, 0.96f);
+            RenderSettings.ambientEquatorColor = new Color(0.60f, 0.76f, 0.58f);
+            RenderSettings.ambientGroundColor = new Color(0.48f, 0.40f, 0.29f);
+            // Ambiente um pouco mais contido e sol um pouco mais forte:
+            // modelagem de brinquedo em vez de banho lavado
+            RenderSettings.ambientIntensity = 0.96f;
             RenderSettings.reflectionIntensity = 0.50f;
 
             // Neblina azul-ceu leve e mais distante: profundidade de
-            // maquete sem apagar montanhas e casinhas do fundo
+            // maquete sem apagar montanhas e casinhas do fundo. Cor
+            // perto do fundo da camera para o horizonte nao ter costura
             RenderSettings.fog = true;
-            RenderSettings.fogColor = new Color(0.68f, 0.84f, 0.97f);
+            RenderSettings.fogColor = new Color(0.66f, 0.82f, 0.96f);
             RenderSettings.fogMode = FogMode.Linear;
-            RenderSettings.fogStartDistance = 165f;
-            RenderSettings.fogEndDistance = 560f;
+            RenderSettings.fogStartDistance = 155f;
+            RenderSettings.fogEndDistance = 540f;
         }
     }
 

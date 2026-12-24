@@ -28,8 +28,17 @@ namespace KartFamilia
     /// <summary>Caixinhas de sache, roleta por posicao e os seis itens customizados.</summary>
     public class ItemManager : MonoBehaviour
     {
-        class Box { public GameObject Go; public float Respawn; }
-        class Puddle { public GameObject Go; public KartController Owner; public float Life; }
+        class Box { public GameObject Go; public float Respawn; public float BaseY; }
+        class Puddle
+        {
+            public GameObject Go; public KartController Owner; public float Life;
+            // Quem ja escorregou nesta poca nao escorrega de novo ate sair
+            // dela: sem isso, kart parado sobre a poca (dormiu/foi
+            // empurrado para cima dela) rodava, ganhava 0,6s de graca,
+            // nao saia do raio e rodava de novo, para sempre (simulacao:
+            // 12 giros em 20s sem escapar).
+            public readonly HashSet<KartController> Slipped = new HashSet<KartController>();
+        }
         class Projectile
         {
             public GameObject Go; public KartController Owner; public KartController Target;
@@ -70,14 +79,20 @@ namespace KartFamilia
                         new Vector3(0.55f, 0.22f, 0.55f), Color.white);
                     Visuals.Sphere("PatinhaFrente", go.transform, new Vector3(0f, 0f, 0.58f),
                         new Vector3(0.50f, 0.42f, 0.16f), Color.white);
-                    _boxes.Add(new Box { Go = go, Respawn = 0f });
+                    _boxes.Add(new Box { Go = go, Respawn = 0f, BaseY = go.transform.position.y });
                 }
             }
         }
 
         public void Reset()
         {
-            foreach (var b in _boxes) { b.Respawn = 0f; b.Go.SetActive(true); }
+            foreach (var b in _boxes)
+            {
+                b.Respawn = 0f;
+                b.Go.SetActive(true);
+                Vector3 p = b.Go.transform.position;
+                b.Go.transform.position = new Vector3(p.x, b.BaseY, p.z);
+            }
             foreach (var p in _puddles) Destroy(p.Go);
             foreach (var p in _projectiles) Destroy(p.Go);
             _puddles.Clear();
@@ -112,7 +127,13 @@ namespace KartFamilia
                     continue;
                 }
                 b.Go.transform.Rotate(0f, 90f * dt, 0f);
-                b.Go.transform.position += Vector3.up * Mathf.Sin(Time.time * 2.4f + b.Go.transform.position.x) * 0.25f * dt;
+                // Altura absoluta a partir da base: integrar o seno
+                // (position += sin*dt) derivava a caixinha metros para
+                // cima/baixo ao longo dos ciclos de respawn e das
+                // corridas, porque o Reset nao restaurava o Y.
+                Vector3 bp = b.Go.transform.position;
+                b.Go.transform.position = new Vector3(bp.x,
+                    b.BaseY + Mathf.Sin(Time.time * 2.4f + bp.x) * 0.12f, bp.z);
                 if (!racing) continue;
                 // Quem estiver mais perto leva a caixinha (antes o primeiro da
                 // lista - sempre o jogador - ganhava todo empate no mesmo frame).
@@ -144,10 +165,16 @@ namespace KartFamilia
                 if (!racing) continue; // fora da corrida so expira, nao gira ninguem
                 foreach (var kart in _karts)
                 {
-                    if (kart == p.Owner || kart.IsInvincible || kart.IsSpinning) continue;
+                    if (kart == p.Owner || kart.Finished) continue;
                     Vector3 d = kart.transform.position - p.Go.transform.position;
                     d.y = 0f;
-                    if (d.magnitude < 1.6f) { kart.ApplySpin(1.2f); GameAudio.PlayPlantaSlip(kart.IsPlayer); }
+                    if (d.magnitude >= 1.6f) { p.Slipped.Remove(kart); continue; }
+                    if (kart.IsInvincible || kart.IsSpinning || p.Slipped.Contains(kart)) continue;
+                    if (kart.ApplySpin(1.2f))
+                    {
+                        p.Slipped.Add(kart);
+                        GameAudio.PlayPlantaSlip(kart.IsPlayer);
+                    }
                 }
             }
 
@@ -160,10 +187,11 @@ namespace KartFamilia
                 {
                     Vector3 to = pr.Target.transform.position + Vector3.up * 0.7f - pr.Go.transform.position;
                     Vector3 desired = to.normalized * 34f;
-                    pr.Velocity = Vector3.Lerp(pr.Velocity, desired, dt * 3.2f);
+                    pr.Velocity = Vector3.Lerp(pr.Velocity, desired, 1f - Mathf.Exp(-3.2f * dt));
                     if (to.magnitude < 1.8f)
                     {
-                        if (racing) { pr.Target.ApplySpin(1.3f); GameAudio.PlaySacheHit(pr.Target.IsPlayer); }
+                        if (racing && pr.Target.ApplySpin(1.3f))
+                            GameAudio.PlaySacheHit(pr.Target.IsPlayer);
                         dead = true;
                     }
                 }
@@ -237,12 +265,13 @@ namespace KartFamilia
                 case ItemKind.Miado:
                     foreach (var other in _karts)
                         if (other != kart && !other.Finished)
-                        { other.ApplyShrink(6f); if (other.IsPlayer) GameAudio.PlayShrink(true); }
+                        { if (other.ApplyShrink(6f) && other.IsPlayer) GameAudio.PlayShrink(true); }
                     break;
                 case ItemKind.Cochilo:
                 {
                     var target = RivalAhead(kart);
-                    if (target != null) { target.ApplySleep(2.2f); GameAudio.PlayCochiloHit(target.IsPlayer); }
+                    if (target != null)
+                    { if (target.ApplySleep(2.2f)) GameAudio.PlayCochiloHit(target.IsPlayer); }
                     else kart.HeldItem = ItemKind.Cochilo; // liderando: guarda
                     break;
                 }

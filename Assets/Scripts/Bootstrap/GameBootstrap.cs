@@ -10,17 +10,35 @@ namespace KartFamilia
     {
         static bool _started;
 
+        // Sem recarregar o dominio (Enter Play Mode Options no editor), o
+        // estatico sobreviveria entre sessoes e o jogo nao montaria na
+        // segunda vez. Zera antes de qualquer cena carregar.
+        [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)]
+        static void ResetStarted() { _started = false; }
+
         [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.AfterSceneLoad)]
         static void AutoStart()
         {
             if (_started) return;
-            _started = true;
+            // NAO marcar _started aqui: o Awake roda dentro do AddComponent
+            // e se destruiria achando que e duplicado (o jogo nunca montava
+            // se a cena nao tivesse o Bootstrap). Quem marca e o Awake.
             var go = new GameObject("KartFamiliaBootstrap");
             go.AddComponent<GameBootstrap>();
         }
 
         void Awake()
         {
+            // A cena ja tem um Bootstrap E o AutoStart cria outro: sem esta
+            // trava o jogo inteiro era montado duas vezes (duas cameras,
+            // dois AudioListeners, dois menus). A primeira instancia vence.
+            if (_started)
+            {
+                Destroy(gameObject);
+                return;
+            }
+            _started = true;
+
             ApplyAdaptiveQuality();
 
             var track = new TrackSpline();
@@ -32,10 +50,13 @@ namespace KartFamilia
             var cam = camGo.AddComponent<Camera>();
             cam.clearFlags = CameraClearFlags.SolidColor;
             // Ceu pastel de diorama, um tom mais fundo que a neblina para
-            // as nuvens brancas e montanhas se destacarem
-            cam.backgroundColor = new Color(0.50f, 0.75f, 0.96f);
+            // as nuvens brancas e montanhas se destacarem, mas perto o
+            // bastante para o horizonte nao mostrar costura
+            cam.backgroundColor = new Color(0.56f, 0.78f, 0.96f);
             // FOV mais fechado: sensacao de maquete fotografada de perto
             cam.fieldOfView = 55f;
+            cam.allowHDR = false; // built-in: HDR so custaria banda no celular
+            cam.allowMSAA = true;
             cam.nearClipPlane = 0.3f;
             cam.farClipPlane = 700f;
             camGo.tag = "MainCamera";
@@ -73,7 +94,7 @@ namespace KartFamilia
             // Distancia de sombra enxuta: a camera de perseguicao enxerga
             // bem menos que isso, e o mapa de sombra fica mais nitido
             // justamente onde o jogador olha (kart, largada, arvores perto)
-            QualitySettings.shadowDistance = mobile ? 95f : 180f;
+            QualitySettings.shadowDistance = mobile ? 85f : 180f;
             QualitySettings.shadowNearPlaneOffset = 2f;
             QualitySettings.shadowCascades = mobile ? 2 : 4;
             // StableFit: sombra nao "nada" enquanto a camera se move
@@ -125,7 +146,7 @@ namespace KartFamilia
                     float dist = Mathf.Sqrt(dx * dx + dy * dy);
                     float alpha = Mathf.Clamp01((dist - 0.78f) / 0.58f);
                     // Vinheta mais leve e quente: emoldura sem apagar o pastel
-                    alpha = alpha * alpha * 0.27f;
+                    alpha = alpha * alpha * 0.24f;
                     _tex.SetPixel(x, y, new Color(0.14f, 0.11f, 0.26f, alpha));
                 }
             _tex.Apply();
@@ -135,6 +156,8 @@ namespace KartFamilia
         void OnGUI()
         {
             EnsureTexture();
+            // O HUD deixa GUI.matrix escalada; a vinheta e tela cheia crua.
+            GUI.matrix = Matrix4x4.identity;
             GUI.depth = 50; // atras do HUD/menus
             GUI.DrawTexture(new Rect(0f, 0f, Screen.width, Screen.height), _tex);
         }

@@ -16,6 +16,7 @@ namespace KartFamilia
         static readonly Dictionary<string, Material> EmissiveCache = new Dictionary<string, Material>();
         static readonly Dictionary<Color, Material> TransparentCache = new Dictionary<Color, Material>();
         static readonly Dictionary<string, Mesh> ConeCache = new Dictionary<string, Mesh>();
+        static Mesh _sphereMesh;
         static Shader _shader;
 
         static Shader Std
@@ -35,7 +36,9 @@ namespace KartFamilia
             m = new Material(Std);
             m.color = color;
             m.SetFloat("_Metallic", 0f);
-            m.SetFloat("_Glossiness", 0.32f);
+            // Brilho contido: pastel saturado sem veu especular do sol
+            m.SetFloat("_Glossiness", 0.27f);
+            m.enableInstancing = true;
             Cache[color] = m;
             return m;
         }
@@ -48,7 +51,8 @@ namespace KartFamilia
             m = new Material(Std);
             m.color = color;
             m.SetFloat("_Metallic", 0.05f);
-            m.SetFloat("_Glossiness", 0.85f);
+            m.SetFloat("_Glossiness", 0.80f);
+            m.enableInstancing = true;
             GlossyCache[color] = m;
             return m;
         }
@@ -62,6 +66,7 @@ namespace KartFamilia
             m = new Material(Std);
             m.color = color;
             m.SetFloat("_Glossiness", 0.4f);
+            m.enableInstancing = true;
             m.EnableKeyword("_EMISSION");
             m.SetColor("_EmissionColor", color * intensity);
             EmissiveCache[key] = m;
@@ -114,9 +119,145 @@ namespace KartFamilia
             if (renderer != null)
             {
                 renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.Off;
-                if (alsoReceive) renderer.receiveShadow = false;
+                if (alsoReceive) renderer.receiveShadows = false;
             }
             return go;
+        }
+
+        class CombineGroup
+        {
+            public Material Material;
+            public int Layout;
+            public int VertexCount;
+            public readonly List<CombineInstance> Instances =
+                new List<CombineInstance>();
+            public readonly List<GameObject> Items = new List<GameObject>();
+        }
+
+        // Canais de vertice presentes (UV/normais/cores). CombineMeshes
+        // exige o mesmo layout em todas as instancias do grupo; cone sem
+        // UV misturado com esfera/caixa no mesmo material nao funde.
+        static int LayoutOf(Mesh mesh, Dictionary<Mesh, int> cache)
+        {
+            int layout;
+            if (cache.TryGetValue(mesh, out layout)) return layout;
+            layout = 0;
+            if (mesh.uv != null && mesh.uv.Length > 0) layout |= 1;
+            if (mesh.normals != null && mesh.normals.Length > 0) layout |= 2;
+            if (mesh.colors != null && mesh.colors.Length > 0) layout |= 4;
+            cache[mesh] = layout;
+            return layout;
+        }
+
+        /// <summary>
+        /// Funde pecinhas estaticas numa malha so por material (arvores,
+        /// flores, cones, torcida...): centenas de renderizadores viram
+        /// um punhado, sem mudar um pixel do cenario. So para objetos que
+        /// nunca se mexem em relacao a root (se root se move, como as pas
+        /// do moinho e as nuvens, os itens acompanham root). Itens que
+        /// nao podem fundir sem perda (material nulo ou multiplo, filhos,
+        /// escala espelhada, renderer desligado/oculto) ficam intactos,
+        /// e se a fusao de um grupo falhar (malha nao legivel na CPU,
+        /// layout incompativel) os originais daquele grupo sobrevivem:
+        /// fundir nunca pode apagar geometria. Retorna quantos
+        /// renderizadores sobraram.
+        /// </summary>
+        public static int CombineStatic(Transform root, string name,
+            List<GameObject> items, bool castShadow, bool receiveShadow)
+        {
+            if (root == null || items == null || items.Count == 0) return 0;
+            var groups = new List<CombineGroup>();
+            var seen = new HashSet<GameObject>();
+            var layoutCache = new Dictionary<Mesh, int>();
+            foreach (var item in items)
+            {
+                if (item == null || !seen.Add(item)) continue;
+                if (item.transform == root || item.transform.childCount > 0)
+                    continue; // destruir o original levaria os filhos junto
+                if (!item.activeInHierarchy) continue;
+                var filter = item.GetComponent<MeshFilter>();
+                var renderer = item.GetComponent<MeshRenderer>();
+                if (filter == null || renderer == null || !renderer.enabled
+                    || filter.sharedMesh == null
+                    || filter.sharedMesh.vertexCount == 0)
+                    continue;
+                // Material nulo quebraria o agrupamento; multiplo perderia
+                // as submalhas alem da primeira. Nos dois casos, nao funde.
+                if (renderer.sharedMaterial == null
+                    || renderer.sharedMaterials == null
+                    || renderer.sharedMaterials.Length != 1)
+                    continue;
+                // Escala espelhada inverte a orientacao dos triangulos ao
+                // assar a matriz; melhor deixar o objeto como esta.
+                Vector3 lossy = item.transform.lossyScale;
+                if (lossy.x < 0f || lossy.y < 0f || lossy.z < 0f) continue;
+                int layout = LayoutOf(filter.sharedMesh, layoutCache);
+                CombineGroup group = null;
+                foreach (var candidate in groups)
+                    if (candidate.Material == renderer.sharedMaterial
+                        && candidate.Layout == layout)
+                    {
+                        group = candidate;
+                        break;
+                    }
+                if (group == null)
+                {
+                    group = new CombineGroup
+                    {
+                        Material = renderer.sharedMaterial,
+                        Layout = layout,
+                    };
+                    groups.Add(group);
+                }
+                var instance = new CombineInstance();
+                instance.mesh = filter.sharedMesh;
+                instance.subMeshIndex = 0;
+                instance.transform =
+                    root.worldToLocalMatrix * item.transform.localToWorldMatrix;
+                group.Instances.Add(instance);
+                group.Items.Add(item);
+                group.VertexCount += filter.sharedMesh.vertexCount;
+            }
+            int created = 0;
+            var combined = new List<GameObject>();
+            foreach (var group in groups)
+            {
+                var mesh = new Mesh();
+                mesh.name = name;
+                // Indice de 32 bits so quando a malha fundida pede
+                if (group.VertexCount > 65000)
+                    mesh.indexFormat = UnityEngine.Rendering.IndexFormat.UInt32;
+                mesh.CombineMeshes(group.Instances.ToArray(), true, true);
+                // CombineMeshes ignora em silencio instancia cuja malha
+                // nao e legivel na CPU: se nao entraram todos os vertices,
+                // descarta a fusao e mantem os originais desenhando.
+                if (mesh.vertexCount != group.VertexCount)
+                {
+                    Object.Destroy(mesh);
+                    continue;
+                }
+                mesh.RecalculateBounds();
+                var go = new GameObject(name);
+                go.transform.SetParent(root, false);
+                go.layer = group.Items[0].layer;
+                go.AddComponent<MeshFilter>().sharedMesh = mesh;
+                var renderer = go.AddComponent<MeshRenderer>();
+                renderer.sharedMaterial = group.Material;
+                renderer.sortingOrder =
+                    group.Items[0].GetComponent<MeshRenderer>().sortingOrder;
+                renderer.shadowCastingMode = castShadow
+                    ? UnityEngine.Rendering.ShadowCastingMode.On
+                    : UnityEngine.Rendering.ShadowCastingMode.Off;
+                renderer.receiveShadows = receiveShadow;
+                combined.AddRange(group.Items);
+                created++;
+            }
+            foreach (var item in combined)
+            {
+                item.SetActive(false);
+                Object.Destroy(item);
+            }
+            return created;
         }
 
         public static GameObject Prim(PrimitiveType type, string name, Transform parent,
@@ -133,7 +274,7 @@ namespace KartFamilia
             var renderer = go.GetComponent<MeshRenderer>();
             renderer.sharedMaterial = Mat(color);
             renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.On;
-            renderer.receiveShadow = true;
+            renderer.receiveShadows = true;
             return go;
         }
 
@@ -144,7 +285,61 @@ namespace KartFamilia
 
         public static GameObject Sphere(string name, Transform parent, Vector3 pos, Vector3 scale, Color color)
         {
-            return Prim(PrimitiveType.Sphere, name, parent, pos, scale, color);
+            var go = new GameObject(name);
+            go.transform.SetParent(parent, false);
+            go.transform.localPosition = pos;
+            go.transform.localScale = scale;
+            go.AddComponent<MeshFilter>().sharedMesh = SphereMesh();
+            var renderer = go.AddComponent<MeshRenderer>();
+            renderer.sharedMaterial = Mat(color);
+            renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.On;
+            renderer.receiveShadows = true;
+            return go;
+        }
+
+        // Esfera de diametro 1 com 16x11 segmentos (~320 tris contra ~768
+        // da primitiva), normais suaves: o brinquedo continua redondinho.
+        static Mesh SphereMesh()
+        {
+            if (_sphereMesh != null) return _sphereMesh;
+            const int lon = 16, lat = 11;
+            var verts = new List<Vector3>();
+            var normals = new List<Vector3>();
+            var uvs = new List<Vector2>();
+            var tris = new List<int>();
+            for (int j = 0; j <= lat; j++)
+            {
+                float v = j / (float)lat;
+                float phi = v * Mathf.PI; // 0 no topo
+                for (int i = 0; i <= lon; i++)
+                {
+                    float u = i / (float)lon;
+                    float theta = u * Mathf.PI * 2f;
+                    var n = new Vector3(
+                        Mathf.Sin(phi) * Mathf.Cos(theta),
+                        Mathf.Cos(phi),
+                        Mathf.Sin(phi) * Mathf.Sin(theta));
+                    verts.Add(n * 0.5f);
+                    normals.Add(n);
+                    uvs.Add(new Vector2(u, 1f - v));
+                }
+            }
+            for (int j = 0; j < lat; j++)
+                for (int i = 0; i < lon; i++)
+                {
+                    int a = j * (lon + 1) + i;
+                    int b = a + lon + 1;
+                    tris.Add(a); tris.Add(a + 1); tris.Add(b);
+                    tris.Add(a + 1); tris.Add(b + 1); tris.Add(b);
+                }
+            var mesh = new Mesh();
+            mesh.SetVertices(verts);
+            mesh.SetNormals(normals);
+            mesh.SetUVs(0, uvs);
+            mesh.SetTriangles(tris, 0);
+            mesh.RecalculateBounds();
+            _sphereMesh = mesh;
+            return mesh;
         }
 
         public static GameObject Cylinder(string name, Transform parent, Vector3 pos, Vector3 scale, Color color, Vector3 euler = default(Vector3))
@@ -170,6 +365,8 @@ namespace KartFamilia
             var go = new GameObject(name);
             go.transform.SetParent(parent, false);
             go.transform.localPosition = pos;
+            radius = Mathf.Max(0.1f, Mathf.Round(radius * 5f) / 5f);
+            height = Mathf.Max(0.2f, Mathf.Round(height * 5f) / 5f);
             string coneKey = segments + "|" + radius + "|" + height;
             Mesh cached;
             if (ConeCache.TryGetValue(coneKey, out cached))
@@ -178,7 +375,7 @@ namespace KartFamilia
                 var cachedRenderer = go.AddComponent<MeshRenderer>();
                 cachedRenderer.sharedMaterial = Mat(color);
                 cachedRenderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.On;
-                cachedRenderer.receiveShadow = true;
+                cachedRenderer.receiveShadows = true;
                 return go;
             }
             var verts = new List<Vector3>();
@@ -206,7 +403,7 @@ namespace KartFamilia
             var renderer = go.AddComponent<MeshRenderer>();
             renderer.sharedMaterial = Mat(color);
             renderer.shadowCastingMode = UnityEngine.Rendering.ShadowCastingMode.On;
-            renderer.receiveShadow = true;
+            renderer.receiveShadows = true;
             return go;
         }
     }

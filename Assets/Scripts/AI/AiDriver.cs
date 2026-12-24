@@ -22,6 +22,61 @@ namespace KartFamilia
             _itemTimer = 2f + (float)_rng.NextDouble() * 4f;
         }
 
+        // Ritmo de cruzeiro pos-chegada (m/s, alvo antes do arrasto do
+        // KartController; o equilibrio fica ~1 m/s abaixo). Bem abaixo do
+        // topo de corrida (~26-28), mas rapido o bastante para sair da
+        // frente da linha de chegada.
+        const float FinishedCruiseSpeed = 15.5f;
+
+        /// <summary>
+        /// IA que ja terminou: continua circulando pela propria linha em
+        /// ritmo modesto em vez de parar na pista bloqueando quem ainda
+        /// chega. Sem elastico e sem item (o ItemManager tambem ignora
+        /// quem terminou: nao pega caixinha, nao e alvo, nao usa item).
+        /// O KartController ignora Steer/Throttle de quem terminou
+        /// (canDrive exige !Finished), entao o cruzeiro comanda Heading e
+        /// Velocity direto; o Tick dele segue cuidando de arrasto,
+        /// progresso e visual. Posicao/resultado nao mudam: quem terminou
+        /// ordena pelo FinishTime congelado, nunca pelo progresso novo.
+        /// </summary>
+        public void TickFinished(float dt)
+        {
+            _kart.SteerInput = 0f;
+            _kart.ThrottleInput = 0f;
+            _kart.PaceFactor = FinishedCruiseSpeed / _kart.Def.TopSpeed;
+
+            // Girando/dormindo: nao forca nada, o KartController desliza e
+            // gira como numa corrida normal; o cruzeiro retoma ao acordar.
+            if (_kart.IsSpinning || _kart.IsSleeping) return;
+
+            float lookAhead = 12f + Mathf.Abs(_kart.Speed) * 0.65f;
+            Vector3 target = _track.PointAtDistance(
+                _kart.TotalProgress + lookAhead, _lateralBase);
+            Vector3 toTarget = target - _kart.transform.position;
+            toTarget.y = 0f;
+            float desiredHeading = Mathf.Atan2(toTarget.x, toTarget.z) * Mathf.Rad2Deg;
+            float angleDiff = Mathf.DeltaAngle(_kart.Heading, desiredHeading);
+
+            // Vira no maximo o que o kart viraria dirigindo (mesma taxa do
+            // KartController), para o cruzeiro nao parecer teleporte.
+            float speedFactor = Mathf.Clamp01(Mathf.Abs(_kart.Speed) / 9f);
+            float maxTurn = 105f * _kart.Def.Handling * speedFactor * dt;
+            _kart.Heading += Mathf.Clamp(angleDiff, -maxTurn, maxTurn);
+            _kart.Heading = Mathf.Repeat(_kart.Heading + 180f, 360f) - 180f;
+
+            // Desalinhado (ex.: saindo de um giro): cruzeiro reduzido, mas
+            // nunca zero, senao o kart pararia virado e nao recuperaria.
+            float align = Mathf.Clamp01(1f - Mathf.Abs(angleDiff) / 90f);
+            float cruise = FinishedCruiseSpeed * Mathf.Lerp(0.45f, 1f, align);
+            // Aproxima a velocidade do cruzeiro com suavidade: freia o
+            // embalo da chegada (inclusive turbo) sem tranco e reacelera
+            // depois de batida/giro. O arrasto do KartController tira
+            // ~3,2 m/s por segundo, entao o equilibrio fica um pouco
+            // abaixo do alvo.
+            _kart.Velocity = Vector3.Lerp(_kart.Velocity, _kart.Forward * cruise,
+                1f - Mathf.Exp(-3.5f * dt));
+        }
+
         public void Tick(float dt, DifficultyParams diff, float playerProgress, ItemManager items)
         {
             // Elastico: ajusta o ritmo pela distancia ao jogador.

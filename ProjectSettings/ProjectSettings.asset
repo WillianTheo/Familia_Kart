@@ -20,6 +20,12 @@ PlayerSettings:
     iPhone: com.familia.kartdafamilia
   AndroidBundleVersionCode: 1
   AndroidMinSdkVersion: 24
+  # 0 = automatico (maior SDK instalado no editor da nuvem). Nao fixar um
+  # numero: pedir SDK que a imagem do Build Automation nao tem quebra o build.
+  AndroidTargetSdkVersion: 0
+  # 2 = ARM64 (AndroidArchitecture.ARM64 = 1<<1). Explicito para o build
+  # padrao do Build Automation, que nao chama BuildScripts.BuildAndroidApk.
+  AndroidTargetArchitectures: 2
   iOSTargetOSVersionString: 15.0
   allowedAutorotateToPortrait: 0
   allowedAutorotateToPortraitUpsideDown: 0
@@ -41,4 +47,14 @@ PlayerSettings:
   webGLCompressionFormat: 1
   webGLLinkerTarget: 1
   scriptingDefineSymbols: {}
-  activeInputHandler: 2
+  # 1 = IL2CPP no Android (obrigatorio para ARM64). Explicito pelo mesmo
+  # motivo do AndroidTargetArchitectures acima.
+  scriptingBackend:
+    Android: 1
+  # 0 = somente Input legado (deliberado, conferido 24 dez 2026): todo o
+  # codigo usa UnityEngine.Input (GetKey/GetAxisRaw/toque/mouse) e o
+  # pacote novo (com.unity.inputsystem) nem esta no manifest. 1 (so o
+  # novo) faria o Input legado lancar excecao; 2 (Both) ligaria um
+  # backend sem pacote nem codigo que o use, sem ganho. Teclado, toque
+  # e gamepad (JoystickButton/eixos) funcionam no legado Android/PC.
+  activeInputHandler: 0

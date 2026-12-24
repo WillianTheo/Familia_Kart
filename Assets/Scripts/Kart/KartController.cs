@@ -95,20 +95,26 @@ namespace KartFamilia
         }
 
         public void ApplyBoost(float seconds) { _boostTime = Mathf.Max(_boostTime, seconds); }
-        public void ApplySpin(float seconds)
+        // Retornam true so se o efeito pegou: quem chama toca som so nesse
+        // caso (antes o som de escorregar repetia todo frame durante a
+        // janela de graca pos-giro, sem giro nenhum acontecer).
+        public bool ApplySpin(float seconds)
         {
-            if (IsInvincible || _spinGraceTime > 0f) return;
+            if (IsInvincible || _spinGraceTime > 0f) return false;
             _spinTime = Mathf.Max(_spinTime, seconds);
+            return true;
         }
-        public void ApplyShrink(float seconds)
+        public bool ApplyShrink(float seconds)
         {
-            if (IsInvincible) return;
+            if (IsInvincible) return false;
             _shrinkTime = Mathf.Max(_shrinkTime, seconds);
+            return true;
         }
-        public void ApplySleep(float seconds)
+        public bool ApplySleep(float seconds)
         {
-            if (IsInvincible) return;
+            if (IsInvincible) return false;
             _sleepTime = Mathf.Max(_sleepTime, seconds);
+            return true;
         }
         public void ApplyInvincible(float seconds)
         {
@@ -168,7 +174,8 @@ namespace KartFamilia
             if (ItemRoulette > 0f) ItemRoulette -= dt;
 
             float targetScale = IsShrunk ? 0.62f : 1f;
-            transform.localScale = Vector3.Lerp(transform.localScale, Vector3.one * targetScale, dt * 6f);
+            transform.localScale = Vector3.Lerp(transform.localScale, Vector3.one * targetScale,
+                1f - Mathf.Exp(-6f * dt));
 
             // Ancora de progresso com janela proporcional ao deslocamento do
             // frame: acompanha o kart sem teleportar para outro trecho.
@@ -232,31 +239,44 @@ namespace KartFamilia
             if (speed < -0.5f) steer = -steer;
             Heading += steer * turnRate * speedFactor * dt * (_drifting ? 1.35f : 1f);
             if (IsSpinning) Heading += 540f * dt;
+            // Enrola em [-180,180): sem isso o Heading cresce sem limite
+            // numa sessao longa e perde precisao de float.
+            Heading = Mathf.Repeat(Heading + 180f, 360f) - 180f;
 
+            // Aderencia: a velocidade persegue a frente do kart (menos na
+            // derrapagem). O fator k do lerp tambem escala as forcas
+            // longitudinais abaixo: sem dividir por k, a aceleracao
+            // efetiva era accel*k (~8,5x menor que o atributo a 60fps:
+            // 0-20 m/s em 12,4s) e variava com o fps (24s a 120fps,
+            // 20s a 50fps), porque o "desired" ja nascia a um passo de
+            // dt da velocidade atual e o lerp so andava k desse passo.
+            // Dividindo, accel/freio/drag valem o numero escrito em
+            // qualquer fps (simulacao: 0-20 em 1,47s de 24 a 120fps).
+            float grip = _drifting ? 2.2f : 7.5f;
+            float k = 1f - Mathf.Exp(-grip * dt);
+            float forceStep = dt / k;
             Vector3 forward = Forward;
             Vector3 desired = forward * Mathf.Clamp(speed, -9f, maxSpeed);
             if (throttle > 0f)
             {
                 float accel = Def.Acceleration * (IsBoosting ? 1.7f : 1f) * (offroad ? 0.75f : 1f);
-                desired = forward * Mathf.Min(maxSpeed, speed + accel * throttle * dt);
+                desired = forward * Mathf.Min(maxSpeed, speed + accel * throttle * forceStep);
             }
             else if (throttle < 0f)
             {
                 // Magnitude importa: o freio leve da IA (-0.4) nao pode frear
                 // igual ao freio total do jogador (-1).
                 float brake = -throttle;
-                if (speed > 1f) desired = forward * Mathf.Max(0f, speed - 26f * brake * dt);
-                else desired = forward * Mathf.Max(-9f, speed - 10f * brake * dt);
+                if (speed > 1f) desired = forward * Mathf.Max(0f, speed - 26f * brake * forceStep);
+                else desired = forward * Mathf.Max(-9f, speed - 10f * brake * forceStep);
             }
             else
             {
                 float drag = IsSleeping ? 14f : (IsSpinning ? 18f : 3.2f);
-                desired = forward * Mathf.MoveTowards(speed, 0f, drag * dt);
+                desired = forward * Mathf.MoveTowards(speed, 0f, drag * forceStep);
             }
 
-            // Aderencia: a velocidade persegue a frente do kart (menos na derrapagem).
-            float grip = _drifting ? 2.2f : 7.5f;
-            Velocity = Vector3.Lerp(Velocity, desired, 1f - Mathf.Exp(-grip * dt));
+            Velocity = Vector3.Lerp(Velocity, desired, k);
             Velocity.y = 0f;
             transform.position += Velocity * dt;
             transform.position = new Vector3(transform.position.x, 0f, transform.position.z);
@@ -300,7 +320,15 @@ namespace KartFamilia
             diff.y = 0f;
             float dist = diff.magnitude;
             float minDist = 1.75f;
-            if (dist < 0.001f || dist >= minDist) return;
+            if (dist >= minDist) return;
+            if (dist < 0.001f)
+            {
+                // Sobreposicao exata (ex.: dois respawns no mesmo ponto):
+                // sem direcao de separacao os karts ficavam fundidos para
+                // sempre. Separa ao longo da frente deste kart.
+                diff = Forward;
+                dist = 0f;
+            }
             Vector3 push = diff / dist * (minDist - dist);
             float myShare = other.Def.Mass / (Def.Mass + other.Def.Mass);
             transform.position += push * myShare;
@@ -315,9 +343,9 @@ namespace KartFamilia
                 other.Velocity -= impulse * (1f - myShare) * 2f;
             }
             if (IsInvincible && !other.IsInvincible && !other.IsSpinning)
-            { other.ApplySpin(1.1f); GameAudio.PlaySpinOut(other.IsPlayer); }
+            { if (other.ApplySpin(1.1f)) GameAudio.PlaySpinOut(other.IsPlayer); }
             if (other.IsInvincible && !IsInvincible && !IsSpinning)
-            { ApplySpin(1.1f); GameAudio.PlaySpinOut(IsPlayer); }
+            { if (ApplySpin(1.1f)) GameAudio.PlaySpinOut(IsPlayer); }
         }
     }
 }
